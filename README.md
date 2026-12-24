@@ -11,7 +11,7 @@ O Supabase fornece banco de dados e login.
 1. Crie um projeto em [supabase.com/dashboard](https://supabase.com/dashboard).
 2. No **Project Settings → API**, copie a URL do projeto e a chave **Publishable** (ou a chave pública `anon` legada). Preencha no `.env.local`:
    - `NEXT_PUBLIC_SUPABASE_URL`
-   - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+   - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (ou a variável legada `NEXT_PUBLIC_SUPABASE_ANON_KEY`)
 3. Em **Authentication**, mantenha o provedor de e-mail/senha habilitado e desligue **Allow new users to sign up / Enable Sign-ups**. Crie só a sua conta em **Authentication → Users → Add user**; confirme o e-mail ou marque o usuário como confirmado.
 4. Execute [`supabase/schema.sql`](./supabase/schema.sql) no **SQL Editor**.
 5. No mesmo SQL Editor, execute o bloco abaixo, substituindo `SEU_EMAIL`. Ele cria (ou associa) a única casa à sua conta:
@@ -49,7 +49,19 @@ end $$;
 ```
 
 6. Copie `.env.example` para `.env.local` e defina `APP_OWNER_EMAIL` com o mesmo e-mail da conta criada.
-7. Rode `npm install` e `npm run dev`. Entre em `http://localhost:3000`.
+
+### Obrigatório: Google reCAPTCHA
+
+O login usa reCAPTCHA v2 com checkbox para reduzir tentativas automatizadas. Em [Google reCAPTCHA Admin](https://www.google.com/recaptcha/admin/create), registre um site do tipo **reCAPTCHA v2 → “I'm not a robot” Checkbox**, adicione `localhost` para desenvolvimento e o domínio HTTPS do app quando publicar. Copie a **Site Key** e a **Secret Key** para:
+
+- `NEXT_PUBLIC_RECAPTCHA_SITE_KEY` — chave pública usada pelo checkbox.
+- `RECAPTCHA_SECRET_KEY` — chave secreta validada somente no servidor; não a publique nem use prefixo `NEXT_PUBLIC_`.
+
+Depois de editar `.env.local`, reinicie o Next.js. Em produção, configure as mesmas variáveis na hospedagem. O token é validado no servidor com o Google antes de autenticar no Supabase, incluindo a conferência do hostname.
+
+reCAPTCHA é uma verificação anti-robô, **não é autenticação de dois fatores**. O acesso continua protegido pela senha, pela lista de e-mail autorizado e pelo RLS do Supabase.
+
+Por fim, rode `npm install` e `npm run dev`; entre em `http://localhost:3000`.
 
 Se já executou uma versão anterior do schema, execute o novo [`supabase/schema.sql`](./supabase/schema.sql) novamente: ele remove convites e permissões de criação/entrada de famílias. Os dados existentes da casa não são apagados. Mesmo que algum membro antigo ainda conste na tabela, as políticas atuais só autorizam o usuário que criou a casa e está marcado como proprietário.
 
@@ -64,8 +76,10 @@ Se já executou uma versão anterior do schema, execute o novo [`supabase/schema
 | Variável | Necessidade | Uso |
 | --- | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | Obrigatória | URL do projeto Supabase |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Obrigatória | Chave pública Publishable/anon; pode estar no cliente |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Obrigatória | Chave pública Publishable; pode estar no cliente. A variável legada `NEXT_PUBLIC_SUPABASE_ANON_KEY` também é aceita. |
 | `APP_OWNER_EMAIL` | Obrigatória | Único e-mail autorizado a entrar no app |
+| `NEXT_PUBLIC_RECAPTCHA_SITE_KEY` | Obrigatória | Chave pública do checkbox reCAPTCHA v2 |
+| `RECAPTCHA_SECRET_KEY` | Obrigatória | Chave secreta reCAPTCHA; somente no servidor |
 | `GEMINI_API_KEY` | Opcional | Dicas de economia com IA |
 | `SUPABASE_SERVICE_ROLE_KEY` | Opcional | Somente para webhook externo no servidor |
 | `WEBHOOK_SECRET` | Opcional | Autenticação do webhook externo |

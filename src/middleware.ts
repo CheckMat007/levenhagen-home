@@ -3,14 +3,16 @@ import { NextResponse, type NextRequest } from "next/server";
 
 export async function middleware(request: NextRequest) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const publishableKey =
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ??
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   const ownerEmail = process.env.APP_OWNER_EMAIL?.trim().toLowerCase();
-  if (!url || !anonKey || !ownerEmail) {
+  if (!url || !publishableKey || !ownerEmail) {
     return NextResponse.redirect(new URL("/login?error=configuration", request.url));
   }
 
   let response = NextResponse.next({ request });
-  const supabase = createServerClient(url, anonKey, {
+  const supabase = createServerClient(url, publishableKey, {
     cookies: {
       getAll: () => request.cookies.getAll(),
       setAll(cookiesToSet: { name: string; value: string; options: CookieOptions }[]) {
