@@ -1,0 +1,364 @@
+drop function if exists public.join_household_by_code(text);
+drop function if exists public.is_household_creator(uuid);
+
+create table if not exists public.households (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  created_by uuid not null references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+
+alter table public.households drop column if exists invite_code;
+
+create table if not exists public.household_members (
+  household_id uuid not null references public.households(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  role text not null default 'member' check (role in ('owner', 'member')),
+  created_at timestamptz not null default now(),
+  primary key (household_id, user_id)
+);
+
+create index if not exists household_members_user_id_idx on public.household_members(user_id);
+create unique index if not exists households_created_by_unique_idx on public.households(created_by);
+
+create or replace function public.is_household_member(target_household_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.households h
+    join public.household_members hm on hm.household_id = h.id
+    where h.id = target_household_id
+      and h.created_by = (select auth.uid())
+      and hm.role = 'owner'
+      and hm.user_id = (select auth.uid())
+  );
+$$;
+
+create table if not exists public.transactions (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  title text not null,
+  amount numeric(12, 2) not null check (amount >= 0),
+  type text not null check (type in ('income', 'expense')),
+  category text not null default 'Outros',
+  date date not null default current_date,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.bills (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  title text not null,
+  amount numeric(12, 2) not null check (amount >= 0),
+  due_date date not null,
+  paid boolean not null default false,
+  category text not null default 'Outros',
+  recurring boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.inventory_items (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  name text not null,
+  category text not null default 'Outros',
+  quantity numeric(12, 3) not null default 0 check (quantity >= 0),
+  min_quantity numeric(12, 3) not null default 1 check (min_quantity >= 0),
+  unit text not null default 'un',
+  avg_days_per_unit numeric(10, 2),
+  last_bought_price numeric(12, 2),
+  updated_at timestamptz not null default now(),
+  unique (id, household_id)
+);
+
+create table if not exists public.consumption_logs (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  item_id uuid not null,
+  action text not null check (action in ('consume', 'restock')),
+  quantity_delta numeric(12, 3) not null check (quantity_delta > 0),
+  unit_price numeric(12, 2),
+  created_at timestamptz not null default now(),
+  foreign key (item_id, household_id)
+    references public.inventory_items(id, household_id) on delete cascade
+);
+
+create table if not exists public.maintenances (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  title text not null,
+  trigger_type text not null check (trigger_type in ('calendar', 'usage')),
+  current_value numeric(12, 2) not null default 0 check (current_value >= 0),
+  target_value numeric(12, 2) not null default 1 check (target_value > 0),
+  unit_label text not null default 'dias',
+  next_due_date date,
+  estimated_cost numeric(12, 2),
+  last_done_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.smart_events (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  source text not null,
+  event_type text not null,
+  payload jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.ai_insights (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  content text not null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.households enable row level security;
+alter table public.household_members enable row level security;
+alter table public.transactions enable row level security;
+alter table public.bills enable row level security;
+alter table public.inventory_items enable row level security;
+alter table public.consumption_logs enable row level security;
+alter table public.maintenances enable row level security;
+alter table public.smart_events enable row level security;
+alter table public.ai_insights enable row level security;
+
+drop policy if exists "Authenticated users can create households" on public.households;
+drop policy if exists "Users can add themselves as household owner" on public.household_members;
+drop policy if exists "Members can read their households" on public.households;
+drop policy if exists "Owners can update their households" on public.households;
+drop policy if exists "Members can read household membership" on public.household_members;
+drop policy if exists "Household members can access transactions" on public.transactions;
+drop policy if exists "Household members can access bills" on public.bills;
+drop policy if exists "Household members can access inventory" on public.inventory_items;
+drop policy if exists "Household members can access consumption logs" on public.consumption_logs;
+drop policy if exists "Household members can access maintenances" on public.maintenances;
+drop policy if exists "Household members can access smart events" on public.smart_events;
+drop policy if exists "Household members can access AI insights" on public.ai_insights;
+
+create policy "Members can read their households"
+  on public.households for select to authenticated
+  using (public.is_household_member(id) or created_by = (select auth.uid()));
+create policy "Owners can update their households"
+  on public.households for update to authenticated
+  using (public.is_household_member(id))
+  with check (public.is_household_member(id));
+
+create policy "Members can read household membership"
+  on public.household_members for select to authenticated
+  using (public.is_household_member(household_id));
+
+create policy "Household members can access transactions"
+  on public.transactions for all to authenticated
+  using (public.is_household_member(household_id))
+  with check (public.is_household_member(household_id));
+create policy "Household members can access bills"
+  on public.bills for all to authenticated
+  using (public.is_household_member(household_id))
+  with check (public.is_household_member(household_id));
+create policy "Household members can access inventory"
+  on public.inventory_items for all to authenticated
+  using (public.is_household_member(household_id))
+  with check (public.is_household_member(household_id));
+create policy "Household members can access consumption logs"
+  on public.consumption_logs for all to authenticated
+  using (public.is_household_member(household_id))
+  with check (public.is_household_member(household_id));
+create policy "Household members can access maintenances"
+  on public.maintenances for all to authenticated
+  using (public.is_household_member(household_id))
+  with check (public.is_household_member(household_id));
+create policy "Household members can access smart events"
+  on public.smart_events for all to authenticated
+  using (public.is_household_member(household_id))
+  with check (public.is_household_member(household_id));
+create policy "Household members can access AI insights"
+  on public.ai_insights for all to authenticated
+  using (public.is_household_member(household_id))
+  with check (public.is_household_member(household_id));
+
+revoke all on function public.is_household_member(uuid) from public;
+grant execute on function public.is_household_member(uuid) to authenticated;
+
+create or replace function public.complete_household_purchase(
+  target_household_id uuid,
+  total_amount numeric
+)
+returns integer
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  total_units numeric;
+  item_count integer;
+begin
+  if not public.is_household_member(target_household_id) then
+    raise exception 'Household access denied';
+  end if;
+  if total_amount is null or total_amount < 0 then
+    raise exception 'Purchase total must be non-negative';
+  end if;
+
+  select coalesce(sum(greatest(i.min_quantity - i.quantity, 1)), 0), count(*)
+    into total_units, item_count
+  from public.inventory_items i
+  where i.household_id = target_household_id
+    and i.quantity <= i.min_quantity;
+
+  if item_count = 0 then
+    raise exception 'There are no low-stock items to purchase';
+  end if;
+
+  with low_stock as materialized (
+    select i.id, greatest(i.min_quantity - i.quantity, 1) as refill_quantity
+    from public.inventory_items i
+    where i.household_id = target_household_id
+      and i.quantity <= i.min_quantity
+  ),
+  restocks as (
+    update public.inventory_items i
+    set quantity = i.quantity + l.refill_quantity,
+        last_bought_price = case when total_units > 0 then total_amount / total_units else 0 end,
+        updated_at = now()
+    from low_stock l
+    where i.id = l.id
+    returning i.id, l.refill_quantity as quantity_delta
+  )
+  insert into public.consumption_logs (household_id, item_id, action, quantity_delta, unit_price)
+  select target_household_id, r.id, 'restock', r.quantity_delta,
+         case when total_units > 0 then total_amount / total_units else 0 end
+  from restocks r;
+
+  insert into public.transactions (household_id, title, amount, type, category, date)
+  values (target_household_id, 'Compra da despensa', total_amount, 'expense', 'Compras', current_date);
+
+  return item_count;
+end;
+$$;
+
+revoke all on function public.complete_household_purchase(uuid, numeric) from public;
+grant execute on function public.complete_household_purchase(uuid, numeric) to authenticated;
+
+create or replace function public.adjust_inventory_stock(
+  target_item_id uuid,
+  quantity_delta numeric,
+  action_type text
+)
+returns numeric
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  target_household_id uuid;
+  current_quantity numeric;
+  current_average numeric;
+  previous_consumption timestamptz;
+  new_quantity numeric;
+  elapsed_days numeric;
+begin
+  if quantity_delta is null or quantity_delta <= 0 or action_type not in ('consume', 'restock') then
+    raise exception 'Invalid stock adjustment';
+  end if;
+
+  select i.household_id, i.quantity, i.avg_days_per_unit
+    into target_household_id, current_quantity, current_average
+  from public.inventory_items i
+  where i.id = target_item_id
+  for update;
+
+  if target_household_id is null or not public.is_household_member(target_household_id) then
+    raise exception 'Inventory access denied';
+  end if;
+
+  if action_type = 'consume' then
+    new_quantity := current_quantity - quantity_delta;
+    if new_quantity < 0 then
+      raise exception 'Insufficient inventory';
+    end if;
+    select l.created_at into previous_consumption
+    from public.consumption_logs l
+    where l.item_id = target_item_id and l.action = 'consume'
+    order by l.created_at desc limit 1;
+    if previous_consumption is not null then
+      elapsed_days := greatest(extract(epoch from (now() - previous_consumption)) / 86400 / quantity_delta, 0);
+    end if;
+  else
+    new_quantity := current_quantity + quantity_delta;
+  end if;
+
+  update public.inventory_items
+  set quantity = new_quantity,
+      avg_days_per_unit = case
+        when elapsed_days is null then current_average
+        when current_average is null then elapsed_days
+        else (current_average + elapsed_days) / 2
+      end,
+      updated_at = now()
+  where id = target_item_id;
+
+  insert into public.consumption_logs (household_id, item_id, action, quantity_delta)
+  values (target_household_id, target_item_id, action_type, quantity_delta);
+
+  return new_quantity;
+end;
+$$;
+
+revoke all on function public.adjust_inventory_stock(uuid, numeric, text) from public;
+grant execute on function public.adjust_inventory_stock(uuid, numeric, text) to authenticated;
+
+create or replace function public.pay_household_bill(target_bill_id uuid)
+returns void
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  target_household_id uuid;
+  bill_title text;
+  bill_amount numeric;
+  bill_category text;
+  bill_due_date date;
+  is_paid boolean;
+begin
+  select b.household_id, b.title, b.amount, b.category, b.due_date, b.paid
+    into target_household_id, bill_title, bill_amount, bill_category, bill_due_date, is_paid
+  from public.bills b
+  where b.id = target_bill_id
+  for update;
+
+  if target_household_id is null or not public.is_household_member(target_household_id) then
+    raise exception 'Bill access denied';
+  end if;
+  if is_paid then
+    raise exception 'Bill has already been paid';
+  end if;
+
+  update public.bills set paid = true where id = target_bill_id;
+  insert into public.transactions (household_id, title, amount, type, category, date)
+  values (target_household_id, bill_title, bill_amount, 'expense', bill_category, current_date);
+end;
+$$;
+
+revoke all on function public.pay_household_bill(uuid) from public;
+grant execute on function public.pay_household_bill(uuid) to authenticated;
+
+do $$
+begin
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'inventory_items') then
+    alter publication supabase_realtime add table public.inventory_items;
+  end if;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'bills') then
+    alter publication supabase_realtime add table public.bills;
+  end if;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'maintenances') then
+    alter publication supabase_realtime add table public.maintenances;
+  end if;
+end;
+$$;
