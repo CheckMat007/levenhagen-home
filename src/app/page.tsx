@@ -25,6 +25,7 @@ import {
   Settings,
   ShoppingCart,
   Sparkles,
+  Trash2,
   Wallet,
   Wifi,
   Wrench,
@@ -113,6 +114,7 @@ type Modal = "transaction" | "bill" | "inventory" | "task" | "maintenance" | "pr
 
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const inventoryUnits = ["un", "L", "ml", "Kg", "g"] as const;
+const inventoryCategories = ["Alimentos", "Temperos", "Bebidas", "Limpeza", "Lavanderia", "Higiene pessoal", "Pet", "Outros"] as const;
 const stockAdjustmentAmounts: Record<(typeof inventoryUnits)[number], number> = {
   un: 1,
   L: 0.1,
@@ -154,7 +156,7 @@ export default function HomePage() {
   const [maintenances, setMaintenances] = useState<Maintenance[]>([]);
   const [events, setEvents] = useState<SmartEvent[]>([]);
   const [smartDevices, setSmartDevices] = useState<SmartDevice[]>([]);
-  const [insights, setInsights] = useState<{ id: string; content: string; created_at: string }[]>([]);
+  const [insights, setInsights] = useState<{ id: string; question: string | null; content: string; created_at: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<Modal>(null);
@@ -496,6 +498,20 @@ export default function HomePage() {
     }, action === "consume" ? "Consumo registrado." : "Estoque atualizado.");
   }
 
+  async function deleteInventoryItem(item: InventoryItem) {
+    if (!supabase || !householdId) return;
+    const confirmed = window.confirm(`Excluir "${item.name}" da despensa? O estoque e o histórico de consumo/reposição deste item também serão excluídos. Essa ação não pode ser desfeita.`);
+    if (!confirmed) return;
+    await runAction(async () => {
+      const { error: deleteError } = await supabase
+        .from("inventory_items")
+        .delete()
+        .eq("id", item.id)
+        .eq("household_id", householdId);
+      if (deleteError) throw deleteError;
+    }, "Item e histórico relacionado excluídos.");
+  }
+
   async function finishPurchase() {
     if (!supabase || lowStock.length === 0) return;
     const rawTotal = window.prompt("Qual foi o valor total da nota? (R$)", "");
@@ -594,7 +610,7 @@ export default function HomePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question }),
       });
-      const result = await response.json() as { content?: string; error?: string };
+      const result = await response.json() as { question?: string; content?: string; error?: string };
       if (!response.ok) throw new Error(result.error || "Não foi possível gerar uma dica.");
       setQuestion("");
       await refresh();
@@ -781,7 +797,7 @@ export default function HomePage() {
                   const consumeAmount = Math.min(adjustmentAmount, Number(item.quantity));
                   return <div key={item.id} className="flex items-center gap-3 border-t border-gray-100 py-3 first:border-0">
                   <div className="min-w-0 flex-1"><p className="truncate font-medium">{item.name}</p><p className="text-xs text-gray-500">{item.category}{item.avg_days_per_unit ? ` · uso médio: 1 ${item.unit} a cada ~${Number(item.avg_days_per_unit).toFixed(0)} dias` : ""}</p><p className={`mt-0.5 text-sm ${Number(item.quantity) <= Number(item.min_quantity) ? "font-semibold text-ios-orange" : "text-gray-600"}`}>{item.quantity} {item.unit} <span className="font-normal text-gray-400">/ mínimo {item.min_quantity}</span></p>{daysUntilEmpty !== null && daysUntilEmpty !== undefined && <p className="mt-1 text-xs font-medium text-purple-700">No ritmo atual, estoque para ~{daysUntilEmpty} dias</p>}</div>
-                  <div className="flex items-center gap-2"><button aria-label={`Consumir ${consumeAmount} ${item.unit} de ${item.name}`} title={`Consumir ${consumeAmount} ${item.unit}`} onClick={() => void changeStock(item, "consume")} disabled={busy || Number(item.quantity) <= 0} className="grid h-9 w-9 place-items-center rounded-full bg-gray-100 text-gray-700 disabled:opacity-40"><Minus size={16} /></button><button aria-label={`Repor ${adjustmentAmount} ${item.unit} de ${item.name}`} title={`Repor ${adjustmentAmount} ${item.unit}`} onClick={() => void changeStock(item, "restock")} disabled={busy} className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue disabled:opacity-40"><Plus size={16} /></button></div>
+                  <div className="flex shrink-0 items-center gap-1.5"><button aria-label={`Consumir ${consumeAmount} ${item.unit} de ${item.name}`} title={`Consumir ${consumeAmount} ${item.unit}`} onClick={() => void changeStock(item, "consume")} disabled={busy || Number(item.quantity) <= 0} className="grid h-9 w-9 place-items-center rounded-full bg-gray-100 text-gray-700 disabled:opacity-40"><Minus size={16} /></button><button aria-label={`Repor ${adjustmentAmount} ${item.unit} de ${item.name}`} title={`Repor ${adjustmentAmount} ${item.unit}`} onClick={() => void changeStock(item, "restock")} disabled={busy} className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue disabled:opacity-40"><Plus size={16} /></button><button aria-label={`Excluir ${item.name} da despensa`} title="Excluir item e histórico relacionado" onClick={() => void deleteInventoryItem(item)} disabled={busy} className="grid h-9 w-9 place-items-center rounded-full bg-red-50 text-ios-red disabled:opacity-40"><Trash2 size={16} /></button></div>
                 </div>;
                 }) : <EmptyState text="Adicione itens para acompanhar a despensa." />}
               </Card>
@@ -855,7 +871,7 @@ export default function HomePage() {
               <p className="mt-4 text-sm text-white/80">Este app está configurado para uso pessoal e não permite criar famílias ou convidar outras contas.</p>
             </section>
             <Card title="Simular automação">
-              <p className="mb-3 text-sm text-gray-500">Teste eventos: eles atualizam o estoque e as manutenções.</p>
+              <p className="mb-3 text-sm text-gray-500">Um ciclo desconta 100 ml de sabão líquido (ou 60 g em pó) e 50 ml de amaciante. Os itens em “un” representam doses individuais.</p>
               <div className="grid gap-2">
                 <button onClick={() => void simulate("washer_cycle_complete")} disabled={busy} className="flex items-center justify-between rounded-xl bg-gray-50 px-3.5 py-3 text-left text-sm font-medium disabled:opacity-50">Simular ciclo da lava-roupas <ChevronRight size={17} className="text-gray-400" /></button>
                 <button onClick={() => void simulate("ac_usage_hours", { hours: 10 })} disabled={busy} className="flex items-center justify-between rounded-xl bg-gray-50 px-3.5 py-3 text-left text-sm font-medium disabled:opacity-50">Adicionar 10h de ar-condicionado <ChevronRight size={17} className="text-gray-400" /></button>
@@ -925,7 +941,9 @@ export default function HomePage() {
             : <Field label={modal === "inventory" ? "Nome do item" : "Título"}><input name="title" required maxLength={120} className={inputClass} placeholder={modal === "inventory" ? "Ex.: Arroz" : "Ex.: Conta de energia"} /></Field>}
           {(modal === "transaction" || modal === "bill") && <Field label="Valor (R$)"><input name="amount" type="number" step="0.01" min="0" required className={inputClass} placeholder="0,00" /></Field>}
           {(modal === "transaction" || modal === "bill") && <Field label="Pertence a"><select name="profile_id" defaultValue={financeProfileFilter} className={inputClass}><option value="family">Família · compartilhado</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></Field>}
-          {(modal === "transaction" || modal === "bill" || modal === "inventory") && <Field label="Categoria"><input name="category" className={inputClass} placeholder={modal === "inventory" ? "Alimentos" : "Outros"} /></Field>}
+          {modal === "inventory"
+            ? <Field label="Categoria"><select name="category" defaultValue="Alimentos" required className={inputClass}>{inventoryCategories.map((category) => <option key={category} value={category}>{category}</option>)}</select></Field>
+            : (modal === "transaction" || modal === "bill") && <Field label="Categoria"><input name="category" className={inputClass} placeholder="Outros" /></Field>}
           {modal === "transaction" && <>
             <Field label="Tipo"><select name="type" className={inputClass}><option value="expense">Despesa</option><option value="income">Receita</option></select></Field>
             <Field label="Data"><input name="date" type="date" defaultValue={new Date().toISOString().slice(0, 10)} required className={inputClass} /></Field>
@@ -948,6 +966,7 @@ export default function HomePage() {
               <Field label="Quantidade"><input name="quantity" type="number" min="0" step={inventoryUnit === "L" || inventoryUnit === "Kg" ? "0.1" : "1"} defaultValue="0" required className={inputClass} /></Field>
               <Field label="Unidade"><select name="unit" value={inventoryUnit} onChange={(event) => { const selected = inventoryUnits.find((unit) => unit === event.target.value); if (selected) setInventoryUnit(selected); }} required className={inputClass}>{inventoryUnits.map((unit) => <option key={unit} value={unit}>{unit}</option>)}</select></Field>
             </div>
+            <p className="text-xs leading-relaxed text-gray-500">Para sabão e amaciante usados pela lava-roupas, cadastre o volume (L/ml) ou peso (Kg/g). A unidade “un” representa uma dose individual.</p>
             <Field label="Mínimo para alerta"><input name="min_quantity" type="number" min="0" step={inventoryUnit === "L" || inventoryUnit === "Kg" ? "0.1" : "1"} defaultValue="1" required className={inputClass} /></Field>
           </>}
           {modal === "maintenance" && <>
@@ -1026,7 +1045,7 @@ function Segmented<T extends string>({ value, onChange, options }: { value: T; o
 }
 
 function AISection({ insights, forecasts, hasInventory, question, setQuestion, onAsk, busy }: {
-  insights: { id: string; content: string; created_at: string }[];
+  insights: { id: string; question: string | null; content: string; created_at: string }[];
   forecasts: { id: string; name: string; quantity: number | string; unit: string; daysUntilEmpty: number | null }[];
   hasInventory: boolean;
   question: string;
@@ -1042,7 +1061,7 @@ function AISection({ insights, forecasts, hasInventory, question, setQuestion, o
         ? forecasts.map((item) => <div key={item.id} className="flex items-center justify-between gap-3 border-t border-purple-100 py-2 first:border-0"><div className="min-w-0"><p className="truncate text-sm font-semibold text-gray-800">{item.name}</p><p className="text-xs text-gray-600">{item.quantity} {item.unit} · estoque para ~{item.daysUntilEmpty} dias</p></div><span className="shrink-0 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-purple-800">Planejar compra</span></div>)
         : <p className="text-xs leading-relaxed text-gray-600">{hasInventory ? "Ainda estou aprendendo o ritmo de uso. Registre algumas saídas e reposições na despensa para começar a estimar quando cada item pode acabar." : "Cadastre itens e registre saídas na despensa para eu aprender o ritmo de uso e prever reposições."}</p>}
     </div>
-    <div className="mb-3 space-y-2">{insights.length ? insights.slice(0, 2).map((item) => <div key={item.id} className="rounded-xl bg-[#F8F8FA] p-3 text-sm leading-relaxed text-gray-700">{item.content}<p className="mt-2 text-[11px] text-gray-400">{dateTimeLabel(item.created_at)}</p></div>) : <p className="text-sm text-gray-500">Peça uma dica baseada nas movimentações, no estoque e nas manutenções da família.</p>}</div>
+    <div className="mb-3 space-y-2">{insights.length ? insights.slice(0, 2).map((item) => <div key={item.id} className="rounded-xl bg-[#F8F8FA] p-3 text-sm leading-relaxed text-gray-700"><p className="mb-2 rounded-lg bg-white px-3 py-2 text-xs font-medium text-gray-600"><span className="font-semibold text-gray-800">Pergunta:</span> {item.question || "Pergunta não registrada"}</p><p>{item.content}</p><p className="mt-2 text-[11px] text-gray-400">{dateTimeLabel(item.created_at)}</p></div>) : <p className="text-sm text-gray-500">Peça uma dica baseada nas movimentações, no estoque e nas manutenções da família.</p>}</div>
     <form onSubmit={(event) => { event.preventDefault(); onAsk(); }} className="flex gap-2">
       <input value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={500} placeholder="Ex.: o que pode acabar em breve?" className="min-w-0 flex-1 rounded-xl bg-ios-background px-3.5 py-3 text-sm outline-none focus:ring-2 focus:ring-blue-200" />
       <button disabled={busy} aria-label="Gerar dica" className="grid w-12 shrink-0 place-items-center rounded-xl bg-ios-blue text-white disabled:opacity-50">{busy ? <LoaderCircle className="animate-spin" size={18} /> : <ArrowUpRight size={19} />}</button>

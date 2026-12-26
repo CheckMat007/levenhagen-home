@@ -1,14 +1,25 @@
 import type { Metadata, Viewport } from "next";
+// @ts-ignore -- Next.js provides the CSS module declarations at build time.
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "LarEmDia",
+  title: "Levenhagen Home",
+  robots: {
+    index: false,
+    follow: false,
+    nocache: true,
+    googleBot: {
+      index: false,
+      follow: false,
+      noimageindex: true,
+    },
+  },
   description: "Sua casa e sua família em harmonia.",
-  applicationName: "LarEmDia",
+  applicationName: "Levenhagen Home",
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "LarEmDia",
+    title: "Levenhagen Home",
   },
   formatDetection: { telephone: false },
   icons: {

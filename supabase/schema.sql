@@ -118,6 +118,28 @@ alter table public.inventory_items
   add column if not exists low_stock_notified boolean not null default false;
 alter table public.inventory_items
   add column if not exists low_stock_episode integer not null default 0;
+alter table public.inventory_items
+  add column if not exists category text not null default 'Outros';
+
+alter table public.inventory_items
+  drop constraint if exists inventory_items_category_supported_check;
+
+update public.inventory_items
+set category = case
+  when lower(trim(category)) in ('alimento', 'alimentos', 'mercearia', 'grãos', 'graos', 'hortifruti', 'laticínios', 'laticinios', 'massas', 'enlatados') then 'Alimentos'
+  when lower(trim(category)) in ('tempero', 'temperos', 'condimentos', 'especiarias') then 'Temperos'
+  when lower(trim(category)) in ('bebida', 'bebidas') then 'Bebidas'
+  when lower(trim(category)) in ('lavanderia', 'roupas', 'lavagem', 'sabão', 'sabao', 'amaciante', 'lava-roupas') then 'Lavanderia'
+  when lower(trim(category)) in ('limpeza', 'produtos de limpeza', 'limpeza doméstica', 'limpeza domestica') then 'Limpeza'
+  when lower(trim(category)) in ('higiene', 'higiene pessoal', 'cuidados pessoais', 'higiene e beleza') then 'Higiene pessoal'
+  when lower(trim(category)) in ('pet', 'pets', 'animal', 'animais', 'ração', 'racao') then 'Pet'
+  else 'Outros'
+end
+where category not in ('Alimentos', 'Temperos', 'Bebidas', 'Limpeza', 'Lavanderia', 'Higiene pessoal', 'Pet', 'Outros');
+
+alter table public.inventory_items
+  add constraint inventory_items_category_supported_check
+  check (category in ('Alimentos', 'Temperos', 'Bebidas', 'Limpeza', 'Lavanderia', 'Higiene pessoal', 'Pet', 'Outros'));
 
 update public.inventory_items
 set unit = case
@@ -267,9 +289,13 @@ create table if not exists public.push_notification_deliveries (
 create table if not exists public.ai_insights (
   id uuid primary key default gen_random_uuid(),
   household_id uuid not null references public.households(id) on delete cascade,
+  question text,
   content text not null,
   created_at timestamptz not null default now()
 );
+
+alter table public.ai_insights
+  add column if not exists question text;
 
 alter table public.households enable row level security;
 alter table public.household_members enable row level security;

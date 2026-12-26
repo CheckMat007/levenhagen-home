@@ -2,6 +2,14 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 type SmartEventPayload = Record<string, unknown>;
 
+const laundryDoses: Record<string, { detergent: number; softener: number }> = {
+  un: { detergent: 1, softener: 1 },
+  L: { detergent: 0.1, softener: 0.05 },
+  ml: { detergent: 100, softener: 50 },
+  Kg: { detergent: 0.06, softener: 0.05 },
+  g: { detergent: 60, softener: 50 },
+};
+
 async function updateMaintenance(
   supabase: SupabaseClient,
   householdId: string,
@@ -30,10 +38,11 @@ async function consumeMatchingItem(
   supabase: SupabaseClient,
   householdId: string,
   search: string,
+  product: "detergent" | "softener",
 ) {
   const { data: items, error } = await supabase
     .from("inventory_items")
-    .select("id,name,quantity")
+    .select("id,quantity,unit")
     .eq("household_id", householdId)
     .ilike("name", `%${search}%`)
     .limit(1);
@@ -41,7 +50,11 @@ async function consumeMatchingItem(
   const item = items?.[0];
   if (!item) return;
 
-  const nextQuantity = Math.max(0, Number(item.quantity) - 1);
+  const dose = laundryDoses[item.unit]?.[product];
+  if (dose === undefined) throw new Error(`Unidade de estoque não suportada para o ciclo de lavagem: ${item.unit}.`);
+  const amount = Math.min(dose, Number(item.quantity));
+  if (amount <= 0) return;
+  const nextQuantity = Math.max(0, Number(item.quantity) - amount);
   const { error: updateError } = await supabase
     .from("inventory_items")
     .update({ quantity: nextQuantity, updated_at: new Date().toISOString() })
@@ -53,7 +66,7 @@ async function consumeMatchingItem(
     household_id: householdId,
     item_id: item.id,
     action: "consume",
-    quantity_delta: 1,
+    quantity_delta: amount,
   });
   if (logError) throw logError;
 }
@@ -66,8 +79,8 @@ export async function processSmartEvent(
   source: string,
 ) {
   if (eventType === "washer_cycle_complete") {
-    await consumeMatchingItem(supabase, householdId, "sabão");
-    await consumeMatchingItem(supabase, householdId, "amaciante");
+    await consumeMatchingItem(supabase, householdId, "sabão", "detergent");
+    await consumeMatchingItem(supabase, householdId, "amaciante", "softener");
     await updateMaintenance(supabase, householdId, "tambor", 1);
   } else if (eventType === "ac_usage_hours") {
     const hours = Number(payload.hours ?? 1);

@@ -10,13 +10,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "A integração com Gemini não está configurada." }, { status: 503 });
   }
 
-  let question: string | undefined;
   try {
     const body = await request.json() as { question?: unknown };
     if (body.question !== undefined && typeof body.question !== "string") {
       return NextResponse.json({ error: "A pergunta deve ser um texto." }, { status: 400 });
     }
-    question = typeof body.question === "string" ? body.question.trim().slice(0, 500) : undefined;
+    const requestedQuestion = typeof body.question === "string" ? body.question.trim().slice(0, 500) : "";
+    const question = requestedQuestion || "Analise a despensa e o ritmo de consumo, indique itens para comprar em breve e sugira até três ações práticas para a casa.";
 
     const supabase = await createClient();
     const householdId = await getHouseholdId(supabase);
@@ -57,7 +57,7 @@ export async function POST(request: Request) {
       "Responda em português brasileiro, com tom acolhedor e dicas práticas, claras e baseadas somente nos dados fornecidos.",
       "Analise ativamente a despensa: use a previsão de dias até acabar quando houver histórico, destaque itens que podem acabar em até 14 dias e sugira considerá-los na próxima compra.",
       "Não invente consumo, preços, itens, valores ou datas. Para itens sem média de uso, diga que ainda faltam registros de consumo. Não solicite dados pessoais.",
-      `Pergunta da família: ${question || "Analise a despensa e o ritmo de consumo, indique itens para comprar em breve e sugira até três ações práticas para a casa."}`,
+      `Pergunta da família: ${question}`,
       `Movimentações deste mês: ${JSON.stringify(transactions ?? [])}`,
       `Estoque e previsão de consumo (dias até acabar estimados pela média registrada): ${JSON.stringify(inventoryForecast)}`,
       `Registros recentes de consumo e reposição: ${JSON.stringify(logs ?? [])}`,
@@ -70,10 +70,11 @@ export async function POST(request: Request) {
 
     const { error: saveError } = await supabase.from("ai_insights").insert({
       household_id: householdId,
+      question,
       content,
     });
     if (saveError) throw saveError;
-    return NextResponse.json({ content });
+    return NextResponse.json({ question, content });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Não foi possível gerar as dicas.";
     const status = message.includes("sessão") ? 401 : 500;

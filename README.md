@@ -79,9 +79,11 @@ A aba **Tarefas** permite registrar título, detalhes e prazo, atribuir a tarefa
 
 ### Unidades e previsões da despensa
 
-Os novos itens usam uma unidade padronizada: `un`, `L`, `ml`, `Kg` ou `g`. O schema também normaliza unidades antigas para essas opções. Os ajustes rápidos alteram `1 un`, `0,1 L`, `50 ml`, `0,1 Kg` ou `10 g`. Ao registrar saídas e reposições, o app aprende o intervalo médio de consumo. Com pelo menos dois registros de consumo desde a última reposição, a tela pode estimar quantos dias o estoque restante deve durar e destacar itens para planejar a próxima compra. São estimativas, não garantias.
+Os novos itens usam categorias padronizadas (`Alimentos`, `Temperos`, `Bebidas`, `Limpeza`, `Lavanderia`, `Higiene pessoal`, `Pet` e `Outros`) e unidades (`un`, `L`, `ml`, `Kg` ou `g`). O schema normaliza categorias e unidades antigas. Cada item pode ser excluído; a confirmação avisa que isso também remove seu histórico de consumo/reposição. Os ajustes rápidos alteram `1 un`, `0,1 L`, `50 ml`, `0,1 Kg` ou `10 g`. Ao registrar saídas e reposições, o app aprende o intervalo médio de consumo. Com pelo menos dois registros de consumo desde a última reposição, a tela pode estimar quantos dias o estoque restante deve durar e destacar itens para planejar a próxima compra. São estimativas, não garantias.
 
-Ao pedir uma análise, a Inteligência LarEmDia envia ao Gemini o estoque, as médias registradas e os registros recentes de consumo para sugerir reposições. Para isso, configure `GEMINI_API_KEY`. As análises são solicitadas pelo usuário; não há chamadas automáticas contínuas à IA.
+Um ciclo de lava-roupas desconta como dose inicial `100 ml` de sabão líquido e `50 ml` de amaciante (ou equivalentes: `0,1 L` e `0,05 L`; para pó, `60 g` e `50 g`). Use `un` somente para embalagens de dose individual; para frascos e pacotes, cadastre o volume ou peso indicado no rótulo.
+
+Ao pedir uma análise, a Inteligência LarEmDia envia ao Gemini o estoque, as médias registradas e os registros recentes de consumo para sugerir reposições. A pergunta e a resposta ficam juntas no histórico da IA; análises antigas, feitas antes de salvar a pergunta, aparecem como “Pergunta não registrada”. Para isso, configure `GEMINI_API_KEY`. As análises são solicitadas pelo usuário; não há chamadas automáticas contínuas à IA.
 
 ### Unidades de manutenção e telas maiores
 
