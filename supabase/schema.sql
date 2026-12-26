@@ -639,6 +639,299 @@ $$;
 revoke all on function public.pay_household_bill(uuid) from public;
 grant execute on function public.pay_household_bill(uuid) to authenticated;
 
+create or replace function public.alexa_add_inventory_item(
+  target_household_id uuid,
+  item_name text,
+  item_category text,
+  item_quantity numeric,
+  minimum_quantity numeric,
+  item_unit text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  created_item_id uuid;
+begin
+  if item_name is null or length(trim(item_name)) not between 1 and 120 then
+    raise exception 'Inventory item name must contain 1 to 120 characters';
+  end if;
+  if item_quantity is null or item_quantity < 0 or minimum_quantity is null or minimum_quantity < 0 then
+    raise exception 'Inventory quantities must be non-negative';
+  end if;
+  if item_unit is null or item_unit not in ('un', 'L', 'ml', 'Kg', 'g') then
+    raise exception 'Unsupported inventory unit';
+  end if;
+  if item_category is null or item_category not in ('Alimentos', 'Temperos', 'Bebidas', 'Limpeza', 'Lavanderia', 'Higiene pessoal', 'Pet', 'Outros') then
+    raise exception 'Unsupported inventory category';
+  end if;
+
+  insert into public.inventory_items (household_id, name, category, quantity, min_quantity, unit)
+  values (target_household_id, trim(item_name), item_category, item_quantity, minimum_quantity, item_unit)
+  returning id into created_item_id;
+
+  if item_quantity > 0 then
+    insert into public.consumption_logs (household_id, item_id, action, quantity_delta)
+    values (target_household_id, created_item_id, 'restock', item_quantity);
+  end if;
+  return created_item_id;
+end;
+$$;
+
+create or replace function public.alexa_adjust_inventory_stock(
+  target_household_id uuid,
+  target_item_id uuid,
+  quantity_delta numeric,
+  action_type text
+)
+returns numeric
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  item_household_id uuid;
+  current_quantity numeric;
+  current_average numeric;
+  previous_action text;
+  previous_action_at timestamptz;
+  new_quantity numeric;
+  elapsed_days numeric;
+begin
+  if quantity_delta is null or quantity_delta <= 0 or action_type not in ('consume', 'restock') then
+    raise exception 'Invalid stock adjustment';
+  end if;
+
+  select i.household_id, i.quantity, i.avg_days_per_unit
+    into item_household_id, current_quantity, current_average
+  from public.inventory_items i
+  where i.id = target_item_id
+  for update;
+
+  if item_household_id is null or item_household_id <> target_household_id then
+    raise exception 'Inventory item not found in this household';
+  end if;
+
+  if action_type = 'consume' then
+    new_quantity := current_quantity - quantity_delta;
+    if new_quantity < 0 then
+      raise exception 'Insufficient inventory';
+    end if;
+    select l.action, l.created_at into previous_action, previous_action_at
+    from public.consumption_logs l
+    where l.item_id = target_item_id
+    order by l.created_at desc limit 1;
+    if previous_action = 'consume' and previous_action_at is not null then
+      elapsed_days := greatest(extract(epoch from (now() - previous_action_at)) / 86400 / quantity_delta, 0.1);
+    end if;
+  else
+    new_quantity := current_quantity + quantity_delta;
+  end if;
+
+  update public.inventory_items
+  set quantity = new_quantity,
+      avg_days_per_unit = case
+        when elapsed_days is null then current_average
+        when current_average is null then elapsed_days
+        else (current_average + elapsed_days) / 2
+      end,
+      updated_at = now()
+  where id = target_item_id and household_id = target_household_id;
+
+  insert into public.consumption_logs (household_id, item_id, action, quantity_delta)
+  values (target_household_id, target_item_id, action_type, quantity_delta);
+  return new_quantity;
+end;
+$$;
+
+create or replace function public.alexa_complete_household_purchase(
+  target_household_id uuid,
+  total_amount numeric
+)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  total_units numeric;
+  item_count integer;
+begin
+  if total_amount is null or total_amount < 0 then
+    raise exception 'Purchase total must be non-negative';
+  end if;
+
+  perform 1
+  from public.inventory_items i
+  where i.household_id = target_household_id and i.quantity <= i.min_quantity
+  for update;
+
+  select coalesce(sum(greatest(i.min_quantity - i.quantity, 1)), 0), count(*)
+    into total_units, item_count
+  from public.inventory_items i
+  where i.household_id = target_household_id
+    and i.quantity <= i.min_quantity;
+  if item_count = 0 then
+    raise exception 'There are no low-stock items to purchase';
+  end if;
+
+  with low_stock as materialized (
+    select i.id, greatest(i.min_quantity - i.quantity, 1) as refill_quantity
+    from public.inventory_items i
+    where i.household_id = target_household_id and i.quantity <= i.min_quantity
+  ),
+  restocks as (
+    update public.inventory_items i
+    set quantity = i.quantity + l.refill_quantity,
+        last_bought_price = total_amount / total_units,
+        updated_at = now()
+    from low_stock l
+    where i.id = l.id and i.household_id = target_household_id
+    returning i.id, l.refill_quantity as quantity_delta
+  )
+  insert into public.consumption_logs (household_id, item_id, action, quantity_delta, unit_price)
+  select target_household_id, r.id, 'restock', r.quantity_delta, total_amount / total_units
+  from restocks r;
+
+  insert into public.transactions (household_id, title, amount, type, category, date)
+  values (target_household_id, 'Compra da despensa', total_amount, 'expense', 'Compras', current_date);
+  return item_count;
+end;
+$$;
+
+create or replace function public.alexa_pay_household_bill(
+  target_household_id uuid,
+  target_bill_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  bill_title text;
+  bill_amount numeric;
+  bill_category text;
+  bill_profile_id uuid;
+  is_paid boolean;
+begin
+  select b.title, b.amount, b.category, b.profile_id, b.paid
+    into bill_title, bill_amount, bill_category, bill_profile_id, is_paid
+  from public.bills b
+  where b.id = target_bill_id and b.household_id = target_household_id
+  for update;
+
+  if bill_title is null then
+    raise exception 'Bill not found in this household';
+  end if;
+  if is_paid then
+    raise exception 'Bill has already been paid';
+  end if;
+
+  update public.bills set paid = true
+  where id = target_bill_id and household_id = target_household_id;
+  insert into public.transactions (household_id, title, amount, type, category, date, profile_id)
+  values (target_household_id, bill_title, bill_amount, 'expense', bill_category, current_date, bill_profile_id);
+end;
+$$;
+
+create or replace function public.alexa_complete_maintenance(
+  target_household_id uuid,
+  target_maintenance_id uuid,
+  target_next_due_date date,
+  include_estimated_cost boolean
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  maintenance_title text;
+  maintenance_cost numeric;
+  maintenance_trigger text;
+begin
+  select m.title, m.estimated_cost, m.trigger_type
+    into maintenance_title, maintenance_cost, maintenance_trigger
+  from public.maintenances m
+  where m.id = target_maintenance_id and m.household_id = target_household_id
+  for update;
+
+  if maintenance_title is null then
+    raise exception 'Maintenance not found in this household';
+  end if;
+  if include_estimated_cost and (maintenance_cost is null or maintenance_cost <= 0) then
+    raise exception 'Maintenance has no positive estimated cost';
+  end if;
+
+  update public.maintenances
+  set current_value = 0,
+      last_done_at = now(),
+      next_due_date = case when maintenance_trigger = 'calendar' then target_next_due_date else null end
+  where id = target_maintenance_id and household_id = target_household_id;
+
+  if include_estimated_cost then
+    insert into public.transactions (household_id, title, amount, type, category, date)
+    values (target_household_id, 'Manutenção: ' || maintenance_title, maintenance_cost, 'expense', 'Manutenção', current_date);
+  end if;
+end;
+$$;
+
+create or replace function public.alexa_increment_maintenance(
+  target_household_id uuid,
+  target_maintenance_id uuid,
+  amount_to_add numeric,
+  expected_unit text
+)
+returns numeric
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  maintenance_unit text;
+  maintenance_trigger text;
+  new_value numeric;
+begin
+  if amount_to_add is null or amount_to_add <= 0 then
+    raise exception 'Maintenance increment must be positive';
+  end if;
+
+  select m.unit_label, m.trigger_type, m.current_value
+    into maintenance_unit, maintenance_trigger, new_value
+  from public.maintenances m
+  where m.id = target_maintenance_id and m.household_id = target_household_id
+  for update;
+  if maintenance_unit is null then
+    raise exception 'Maintenance not found in this household';
+  end if;
+  if expected_unit is null or maintenance_trigger <> 'usage' or maintenance_unit <> expected_unit then
+    raise exception 'Maintenance unit does not match';
+  end if;
+
+  new_value := new_value + amount_to_add;
+  update public.maintenances
+  set current_value = new_value
+  where id = target_maintenance_id and household_id = target_household_id;
+  return new_value;
+end;
+$$;
+
+revoke all on function public.alexa_add_inventory_item(uuid, text, text, numeric, numeric, text) from public, anon, authenticated;
+revoke all on function public.alexa_adjust_inventory_stock(uuid, uuid, numeric, text) from public, anon, authenticated;
+revoke all on function public.alexa_complete_household_purchase(uuid, numeric) from public, anon, authenticated;
+revoke all on function public.alexa_pay_household_bill(uuid, uuid) from public, anon, authenticated;
+revoke all on function public.alexa_complete_maintenance(uuid, uuid, date, boolean) from public, anon, authenticated;
+revoke all on function public.alexa_increment_maintenance(uuid, uuid, numeric, text) from public, anon, authenticated;
+grant execute on function public.alexa_add_inventory_item(uuid, text, text, numeric, numeric, text) to service_role;
+grant execute on function public.alexa_adjust_inventory_stock(uuid, uuid, numeric, text) to service_role;
+grant execute on function public.alexa_complete_household_purchase(uuid, numeric) to service_role;
+grant execute on function public.alexa_pay_household_bill(uuid, uuid) to service_role;
+grant execute on function public.alexa_complete_maintenance(uuid, uuid, date, boolean) to service_role;
+grant execute on function public.alexa_increment_maintenance(uuid, uuid, numeric, text) to service_role;
+
 do $$
 begin
   if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'inventory_items') then

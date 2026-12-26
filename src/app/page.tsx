@@ -5,10 +5,10 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   BellRing,
+  BookOpen,
   BrainCircuit,
   CalendarDays,
   Check,
-  ChevronRight,
   CircleDollarSign,
   Clock3,
   House,
@@ -30,6 +30,7 @@ import {
   Wifi,
   Wrench,
 } from "lucide-react";
+import Link from "next/link";
 import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { getInventoryForecast, getUpcomingRestockForecast } from "@/lib/inventory-forecast";
@@ -581,24 +582,20 @@ export default function HomePage() {
     }, completed ? "Tarefa concluída." : "Tarefa reaberta.");
   }
 
-  async function simulate(eventType: string, payload: Record<string, unknown> = {}) {
-    await runAction(async () => {
-      const response = await fetch("/api/smart-home/simulate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ event_type: eventType, payload }),
-      });
-      const result = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(result.error || "Falha ao simular evento.");
-    }, "Evento simulado.");
-  }
-
   async function syncSmartDevices() {
     await runAction(async () => {
       const response = await fetch("/api/smart-home/devices/sync", { method: "POST" });
       const result = await response.json() as { synced?: number; error?: string };
       if (!response.ok) throw new Error(result.error || "Falha ao sincronizar dispositivos.");
     }, "Dispositivos sincronizados.");
+  }
+
+  async function syncLGWasher() {
+    await runAction(async () => {
+      const response = await fetch("/api/smart-home/lg-thinq/sync", { method: "POST" });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Falha ao consultar a lava-roupas LG.");
+    }, "Estado da lava-roupas atualizado.");
   }
 
   async function askAI() {
@@ -870,13 +867,13 @@ export default function HomePage() {
               <div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-2xl bg-white/15"><Wifi size={21} /></div><div><p className="text-lg font-bold">Casa Inteligente</p><p className="text-sm text-white/70">Eventos e automações da família</p></div></div>
               <p className="mt-4 text-sm text-white/80">Este app está configurado para uso pessoal e não permite criar famílias ou convidar outras contas.</p>
             </section>
-            <Card title="Simular automação">
-              <p className="mb-3 text-sm text-gray-500">Um ciclo desconta 100 ml de sabão líquido (ou 60 g em pó) e 50 ml de amaciante. Os itens em “un” representam doses individuais.</p>
-              <div className="grid gap-2">
-                <button onClick={() => void simulate("washer_cycle_complete")} disabled={busy} className="flex items-center justify-between rounded-xl bg-gray-50 px-3.5 py-3 text-left text-sm font-medium disabled:opacity-50">Simular ciclo da lava-roupas <ChevronRight size={17} className="text-gray-400" /></button>
-                <button onClick={() => void simulate("ac_usage_hours", { hours: 10 })} disabled={busy} className="flex items-center justify-between rounded-xl bg-gray-50 px-3.5 py-3 text-left text-sm font-medium disabled:opacity-50">Adicionar 10h de ar-condicionado <ChevronRight size={17} className="text-gray-400" /></button>
-                <button onClick={() => { const name = window.prompt("Qual item adicionar à lista?"); if (name?.trim()) void simulate("alexa_add_item", { name: name.trim() }); }} disabled={busy} className="flex items-center justify-between rounded-xl bg-gray-50 px-3.5 py-3 text-left text-sm font-medium disabled:opacity-50">Testar comando Alexa: adicionar item <ChevronRight size={17} className="text-gray-400" /></button>
-              </div>
+            <Card title="Alexa: gerencie por voz" action={<Link href="/tutoriais/alexa" className="inline-flex items-center gap-1.5 text-sm font-semibold text-ios-blue"><BookOpen size={16} /> Tutorial</Link>}>
+              <p className="text-sm leading-relaxed text-gray-600">Consulte e atualize despensa, compras, financeiro, tarefas e manutenções pela skill privada LarEmDia. A Alexa confirma cada alteração antes de gravar; a IA também pode responder perguntas sobre a casa.</p>
+              <Link href="/tutoriais/alexa" className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-50 py-2.5 text-sm font-semibold text-ios-blue"><BookOpen size={16} /> Ver comandos e exemplos</Link>
+            </Card>
+            <Card title="Lava-roupas LG ThinQ" action={<button onClick={() => void syncLGWasher()} disabled={busy} aria-label="Consultar lava-roupas LG ThinQ" className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue disabled:opacity-50"><RefreshCw size={17} className={busy ? "animate-spin" : ""} /></button>}>
+              <p className="text-sm leading-relaxed text-gray-600">Integração somente de leitura. A Alexa não fornece um webhook para os anúncios da integração LG, então o Supabase consulta diretamente a LG a cada 15 minutos. Ao detectar a transição de ciclo ativo para concluído, o LarEmDia atualiza o estoque e a manutenção.</p>
+              <button onClick={() => void syncLGWasher()} disabled={busy} className="mt-3 w-full rounded-xl bg-blue-50 py-2.5 text-sm font-semibold text-ios-blue disabled:opacity-50">Consultar agora</button>
             </Card>
             <div className="xl:col-span-2">
             <Card title="Interruptores e iluminação" action={<button onClick={() => void syncSmartDevices()} disabled={busy} aria-label="Atualizar aparelhos Smart Life" className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue disabled:opacity-50"><RefreshCw size={17} className={busy ? "animate-spin" : ""} /></button>}>
@@ -903,10 +900,14 @@ export default function HomePage() {
               {!smartDevices.length && <button onClick={() => void syncSmartDevices()} disabled={busy} className="mt-3 w-full rounded-xl bg-blue-50 py-2.5 text-sm font-semibold text-ios-blue disabled:opacity-50">Conectar e atualizar dispositivos</button>}
               {!!devicesWithoutSwitches.length && <div className="mt-4 border-t border-gray-100 pt-3">
                 <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-gray-500">Outros dispositivos</h3>
-                {devicesWithoutSwitches.map((device) => <div key={device.id} className="flex items-center justify-between border-t border-gray-100 py-2.5 first:border-0">
-                  <div className="flex min-w-0 items-center gap-2"><Power size={16} className="shrink-0 text-gray-400" /><div className="min-w-0"><p className="truncate text-sm font-semibold">{device.name}</p><p className="text-[10px] text-gray-500">{device.provider === "tuya" ? "Smart Life" : device.provider}</p></div></div>
+                {devicesWithoutSwitches.map((device) => {
+                  const rawWasherState = device.state?.find((entry) => entry.code === "runState.currentState")?.value;
+                  const washerState = typeof rawWasherState === "string" ? rawWasherState : null;
+                  return <div key={device.id} className="flex items-center justify-between border-t border-gray-100 py-2.5 first:border-0">
+                  <div className="flex min-w-0 items-center gap-2"><Power size={16} className="shrink-0 text-gray-400" /><div className="min-w-0"><p className="truncate text-sm font-semibold">{device.name}</p><p className="text-[10px] text-gray-500">{device.provider === "tuya" ? "Smart Life" : device.provider === "lg_thinq" ? "LG ThinQ" : device.provider}{washerState ? ` · ciclo: ${washerState}` : ""}</p></div></div>
                   <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${device.online ? "bg-green-50 text-ios-green" : "bg-gray-100 text-gray-500"}`}>{device.online ? "Online" : device.online === false ? "Offline" : "Sem status"}</span>
-                </div>)}
+                </div>;
+                })}
               </div>}
               {smartDevices.length > 0 && <button onClick={() => void syncSmartDevices()} disabled={busy} className="mt-3 w-full rounded-xl bg-blue-50 py-2.5 text-sm font-semibold text-ios-blue disabled:opacity-50">Atualizar agora</button>}
             </Card>

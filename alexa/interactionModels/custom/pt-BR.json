@@ -1,0 +1,681 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "lar em dia",
+      "intents": [
+        {
+          "name": "HomeSummaryIntent",
+          "slots": [],
+          "samples": [
+            "resumo da casa",
+            "como está a casa",
+            "como está a família",
+            "o que está pendente em casa"
+          ]
+        },
+        {
+          "name": "AddPantryItemIntent",
+          "slots": [
+            {
+              "name": "item",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "adicionar {item}",
+            "adicione {item}",
+            "anotar {item}",
+            "colocar na lista de compras {item}",
+            "coloque na lista de compras {item}"
+          ]
+        },
+        {
+          "name": "AddInventoryStockIntent",
+          "slots": [
+            {
+              "name": "quantity",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "unit",
+              "type": "InventoryUnit"
+            },
+            {
+              "name": "minimum",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "category",
+              "type": "InventoryCategory"
+            }
+          ],
+          "samples": [
+            "cadastrar item com {quantity} {unit}",
+            "cadastrar com {quantity} {unit} e mínimo {minimum}",
+            "cadastrar item da categoria {category} com {quantity} {unit}"
+          ]
+        },
+        {
+          "name": "ConsumePantryItemIntent",
+          "slots": [
+            {
+              "name": "item",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "consumir {item}",
+            "registrar consumo de {item}"
+          ]
+        },
+        {
+          "name": "ConsumeQuantityIntent",
+          "slots": [
+            {
+              "name": "quantity",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "unit",
+              "type": "InventoryUnit"
+            }
+          ],
+          "samples": [
+            "consumir {quantity} {unit}",
+            "usar {quantity} {unit}",
+            "gastei {quantity} {unit}"
+          ]
+        },
+        {
+          "name": "RestockPantryItemIntent",
+          "slots": [
+            {
+              "name": "item",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "repor {item}",
+            "reabastecer {item}"
+          ]
+        },
+        {
+          "name": "RestockQuantityIntent",
+          "slots": [
+            {
+              "name": "quantity",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "unit",
+              "type": "InventoryUnit"
+            }
+          ],
+          "samples": [
+            "repor {quantity} {unit}",
+            "reabastecer com {quantity} {unit}"
+          ]
+        },
+        {
+          "name": "InventoryNameIntent",
+          "slots": [
+            {
+              "name": "item",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "item {item}",
+            "produto {item}",
+            "o item é {item}"
+          ]
+        },
+        {
+          "name": "ListInventoryIntent",
+          "slots": [],
+          "samples": [
+            "consultar a despensa",
+            "o que tem no estoque",
+            "ler o estoque da casa",
+            "quais itens temos"
+          ]
+        },
+        {
+          "name": "ListShoppingIntent",
+          "slots": [],
+          "samples": [
+            "ler a lista de compras",
+            "o que preciso comprar",
+            "quais itens estão acabando",
+            "consultar itens para repor"
+          ]
+        },
+        {
+          "name": "RemoveInventoryItemIntent",
+          "slots": [
+            {
+              "name": "item",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "excluir item {item}",
+            "apagar item {item}"
+          ]
+        },
+        {
+          "name": "FinishPantryPurchaseIntent",
+          "slots": [
+            {
+              "name": "total",
+              "type": "AMAZON.NUMBER"
+            }
+          ],
+          "samples": [
+            "finalizar compra da despensa por {total} reais",
+            "registrei uma compra da despensa de {total} reais"
+          ]
+        },
+        {
+          "name": "FinanceSummaryIntent",
+          "slots": [],
+          "samples": [
+            "qual é o saldo do mês",
+            "resumo financeiro da família",
+            "quanto entrou e saiu este mês",
+            "como estão as finanças"
+          ]
+        },
+        {
+          "name": "ProfileFinanceSummaryIntent",
+          "slots": [
+            {
+              "name": "profile",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "saldo do perfil {profile}",
+            "resumo financeiro de {profile}",
+            "quanto gastou o perfil {profile}"
+          ]
+        },
+        {
+          "name": "ListBillsIntent",
+          "slots": [],
+          "samples": [
+            "quais são as contas pendentes",
+            "ler as contas a pagar",
+            "quais contas vencem em breve"
+          ]
+        },
+        {
+          "name": "ProfileBillsIntent",
+          "slots": [
+            {
+              "name": "profile",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "contas pendentes do perfil {profile}",
+            "contas a pagar de {profile}"
+          ]
+        },
+        {
+          "name": "AddExpenseIntent",
+          "slots": [
+            {
+              "name": "amount",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "date",
+              "type": "AMAZON.DATE"
+            }
+          ],
+          "samples": [
+            "registrar despesa de {amount} reais",
+            "adicionar gasto de {amount} reais",
+            "lancar despesa de {amount} reais",
+            "registrar despesa de {amount} reais em {date}"
+          ]
+        },
+        {
+          "name": "AddIncomeIntent",
+          "slots": [
+            {
+              "name": "amount",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "date",
+              "type": "AMAZON.DATE"
+            }
+          ],
+          "samples": [
+            "registrar receita de {amount} reais",
+            "adicionar entrada de {amount} reais",
+            "lancar receita de {amount} reais",
+            "registrar receita de {amount} reais em {date}"
+          ]
+        },
+        {
+          "name": "TransactionTitleIntent",
+          "slots": [
+            {
+              "name": "title",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "descrição {title}",
+            "chamada {title}",
+            "motivo {title}"
+          ]
+        },
+        {
+          "name": "AddBillIntent",
+          "slots": [
+            {
+              "name": "amount",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "dueDate",
+              "type": "AMAZON.DATE"
+            }
+          ],
+          "samples": [
+            "adicionar conta de {amount} reais",
+            "adicionar conta de {amount} reais vencendo {dueDate}"
+          ]
+        },
+        {
+          "name": "AddRecurringBillIntent",
+          "slots": [
+            {
+              "name": "amount",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "dueDate",
+              "type": "AMAZON.DATE"
+            }
+          ],
+          "samples": [
+            "adicionar conta recorrente de {amount} reais",
+            "adicionar conta recorrente de {amount} reais vencendo {dueDate}"
+          ]
+        },
+        {
+          "name": "BillTitleIntent",
+          "slots": [
+            {
+              "name": "title",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "nome da conta {title}",
+            "conta chamada {title}",
+            "título da conta {title}"
+          ]
+        },
+        {
+          "name": "BillDueDateIntent",
+          "slots": [
+            {
+              "name": "dueDate",
+              "type": "AMAZON.DATE"
+            }
+          ],
+          "samples": [
+            "vence em {dueDate}",
+            "o vencimento é {dueDate}",
+            "vencimento {dueDate}"
+          ]
+        },
+        {
+          "name": "PayBillIntent",
+          "slots": [
+            {
+              "name": "bill",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "pagar a conta {bill}",
+            "pagar conta pendente {bill}"
+          ]
+        },
+        {
+          "name": "ListTransactionsIntent",
+          "slots": [],
+          "samples": [
+            "ler o extrato",
+            "quais foram as últimas movimentações",
+            "consultar as últimas despesas"
+          ]
+        },
+        {
+          "name": "ProfileTransactionsIntent",
+          "slots": [
+            {
+              "name": "profile",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "ler extrato do perfil {profile}",
+            "últimas movimentações de {profile}"
+          ]
+        },
+        {
+          "name": "ListTasksIntent",
+          "slots": [],
+          "samples": [
+            "quais tarefas estão pendentes",
+            "ler as tarefas da casa",
+            "o que falta fazer"
+          ]
+        },
+        {
+          "name": "AddTaskIntent",
+          "slots": [
+            {
+              "name": "title",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "criar tarefa {title}",
+            "adicionar tarefa {title}"
+          ]
+        },
+        {
+          "name": "TaskDueDateIntent",
+          "slots": [
+            {
+              "name": "dueDate",
+              "type": "AMAZON.DATE"
+            }
+          ],
+          "samples": [
+            "definir prazo {dueDate}",
+            "prazo em {dueDate}"
+          ]
+        },
+        {
+          "name": "TaskCreatorIntent",
+          "slots": [
+            {
+              "name": "profile",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "criada por {profile}",
+            "perfil criador {profile}"
+          ]
+        },
+        {
+          "name": "TaskAssigneeIntent",
+          "slots": [
+            {
+              "name": "profile",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "responsável {profile}",
+            "atribuir para {profile}"
+          ]
+        },
+        {
+          "name": "NoTaskAssigneeIntent",
+          "slots": [],
+          "samples": [
+            "sem responsável",
+            "deixar sem responsável",
+            "ninguém"
+          ]
+        },
+        {
+          "name": "CompleteTaskIntent",
+          "slots": [
+            {
+              "name": "task",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "concluir a tarefa {task}",
+            "marcar como concluída a tarefa {task}"
+          ]
+        },
+        {
+          "name": "ReopenTaskIntent",
+          "slots": [
+            {
+              "name": "task",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "reabrir a tarefa {task}",
+            "voltar para pendente a tarefa {task}"
+          ]
+        },
+        {
+          "name": "ListMaintenanceIntent",
+          "slots": [],
+          "samples": [
+            "quais manutenções estão próximas",
+            "ler as manutenções da casa",
+            "o que precisa de manutenção"
+          ]
+        },
+        {
+          "name": "AddMaintenanceIntent",
+          "slots": [
+            {
+              "name": "target",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "maintenanceUnit",
+              "type": "MaintenanceUnit"
+            },
+            {
+              "name": "estimatedCost",
+              "type": "AMAZON.NUMBER"
+            }
+          ],
+          "samples": [
+            "agendar manutenção a cada {target} {maintenanceUnit}",
+            "cadastrar revisão a cada {target} {maintenanceUnit}",
+            "agendar manutenção a cada {target} {maintenanceUnit} com custo estimado de {estimatedCost} reais"
+          ]
+        },
+        {
+          "name": "MaintenanceTitleIntent",
+          "slots": [
+            {
+              "name": "title",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "nome da manutenção {title}",
+            "manutenção chamada {title}",
+            "para o equipamento {title}"
+          ]
+        },
+        {
+          "name": "CompleteMaintenanceIntent",
+          "slots": [
+            {
+              "name": "maintenance",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "dar baixa na manutenção {maintenance}",
+            "registrar manutenção feita {maintenance}"
+          ]
+        },
+        {
+          "name": "CompleteMaintenanceWithCostIntent",
+          "slots": [
+            {
+              "name": "maintenance",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "concluir manutenção com custo {maintenance}",
+            "concluir manutenção lançando custo {maintenance}"
+          ]
+        },
+        {
+          "name": "IncrementMaintenanceIntent",
+          "slots": [
+            {
+              "name": "amount",
+              "type": "AMAZON.NUMBER"
+            },
+            {
+              "name": "maintenanceUnit",
+              "type": "MaintenanceUnit"
+            }
+          ],
+          "samples": [
+            "registrar {amount} {maintenanceUnit} de uso",
+            "adicionar {amount} {maintenanceUnit} ao uso"
+          ]
+        },
+        {
+          "name": "MaintenanceNameIntent",
+          "slots": [
+            {
+              "name": "maintenance",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "manutenção {maintenance}",
+            "na manutenção {maintenance}",
+            "equipamento {maintenance}"
+          ]
+        },
+        {
+          "name": "AskAIIntent",
+          "slots": [
+            {
+              "name": "question",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "perguntar à inteligência {question}",
+            "gerar uma dica sobre {question}",
+            "analise {question}"
+          ]
+        },
+        {
+          "name": "ListProfilesIntent",
+          "slots": [],
+          "samples": [
+            "quais perfis existem",
+            "ler os perfis da família"
+          ]
+        },
+        {
+          "name": "AddProfileIntent",
+          "slots": [
+            {
+              "name": "name",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "criar perfil {name}",
+            "adicionar perfil {name}"
+          ]
+        },
+        {
+          "name": "RenameProfileIntent",
+          "slots": [
+            {
+              "name": "request",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "renomear perfil {request}"
+          ]
+        },
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NoIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.YesIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        }
+      ],
+      "types": [
+        {
+          "name": "InventoryUnit",
+          "values": [
+            { "name": { "value": "un", "synonyms": ["unidade", "unidades"] } },
+            { "name": { "value": "litro", "synonyms": ["litros", "l"] } },
+            { "name": { "value": "mililitro", "synonyms": ["mililitros", "ml"] } },
+            { "name": { "value": "quilo", "synonyms": ["quilos", "quilograma", "kg"] } },
+            { "name": { "value": "grama", "synonyms": ["gramas", "g"] } }
+          ]
+        },
+        {
+          "name": "InventoryCategory",
+          "values": [
+            { "name": { "value": "Alimentos" } },
+            { "name": { "value": "Temperos" } },
+            { "name": { "value": "Bebidas" } },
+            { "name": { "value": "Limpeza" } },
+            { "name": { "value": "Lavanderia" } },
+            { "name": { "value": "Higiene pessoal" } },
+            { "name": { "value": "Pet" } },
+            { "name": { "value": "Outros" } }
+          ]
+        },
+        {
+          "name": "MaintenanceUnit",
+          "values": [
+            { "name": { "value": "dias", "synonyms": ["dia"] } },
+            { "name": { "value": "meses", "synonyms": ["mês", "mes"] } },
+            { "name": { "value": "anos", "synonyms": ["ano"] } },
+            { "name": { "value": "horas", "synonyms": ["hora"] } },
+            { "name": { "value": "ciclos", "synonyms": ["ciclo"] } }
+          ]
+        }
+      ]
+    }
+  }
+}

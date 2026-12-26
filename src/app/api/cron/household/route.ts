@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { sendHouseholdNotifications } from "@/lib/push-notifications";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { syncLGWasherDevices } from "@/lib/lg-thinq";
 import { syncTuyaDevices } from "@/lib/tuya";
 
 export const runtime = "nodejs";
@@ -28,9 +29,23 @@ export async function POST(request: Request) {
     }
 
     const householdId = households[0].id;
-    const deviceSync = await syncTuyaDevices(supabase, householdId);
+    const tuyaConfigured = [
+      process.env.TUYA_BASE_URL,
+      process.env.TUYA_ACCESS_ID,
+      process.env.TUYA_ACCESS_SECRET,
+      process.env.TUYA_USER_ID,
+    ].some((value) => Boolean(value?.trim()));
+    const deviceSync = tuyaConfigured
+      ? await syncTuyaDevices(supabase, householdId)
+      : { synced: 0 };
+    const washerSync = await syncLGWasherDevices(supabase, householdId);
     const push = await sendHouseholdNotifications(supabase, householdId);
-    return NextResponse.json({ syncedDevices: deviceSync.synced, ...push });
+    return NextResponse.json({
+      syncedDevices: deviceSync.synced,
+      syncedLGWasherDevices: washerSync.synced,
+      completedWashCycles: washerSync.completedCycles,
+      ...push,
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Falha na rotina automática da casa.";
     return NextResponse.json({ error: message }, { status: 500 });
