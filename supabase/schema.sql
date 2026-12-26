@@ -29,6 +29,26 @@ create table if not exists public.family_profiles (
   unique (household_id, name)
 );
 
+create table if not exists public.household_tasks (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  title text not null check (length(trim(title)) between 1 and 120),
+  description text not null default '',
+  due_date date,
+  status text not null default 'pending' check (status in ('pending', 'completed')),
+  assigned_profile_id uuid references public.family_profiles(id) on delete set null,
+  created_by_profile_id uuid not null references public.family_profiles(id) on delete restrict,
+  created_at timestamptz not null default now(),
+  completed_at timestamptz,
+  check (
+    (status = 'pending' and completed_at is null)
+    or (status = 'completed' and completed_at is not null)
+  )
+);
+
+create index if not exists household_tasks_household_status_due_idx
+  on public.household_tasks(household_id, status, due_date);
+
 create or replace function public.is_household_member(target_household_id uuid)
 returns boolean
 language sql
@@ -254,6 +274,7 @@ create table if not exists public.ai_insights (
 alter table public.households enable row level security;
 alter table public.household_members enable row level security;
 alter table public.family_profiles enable row level security;
+alter table public.household_tasks enable row level security;
 alter table public.transactions enable row level security;
 alter table public.bills enable row level security;
 alter table public.inventory_items enable row level security;
@@ -272,6 +293,7 @@ drop policy if exists "Members can read their households" on public.households;
 drop policy if exists "Owners can update their households" on public.households;
 drop policy if exists "Members can read household membership" on public.household_members;
 drop policy if exists "Household members can access family profiles" on public.family_profiles;
+drop policy if exists "Household members can access household tasks" on public.household_tasks;
 drop policy if exists "Household members can access transactions" on public.transactions;
 drop policy if exists "Household members can access bills" on public.bills;
 drop policy if exists "Household members can access inventory" on public.inventory_items;
@@ -298,6 +320,26 @@ create policy "Household members can access family profiles"
   on public.family_profiles for all to authenticated
   using (public.is_household_member(household_id))
   with check (public.is_household_member(household_id));
+
+create policy "Household members can access household tasks"
+  on public.household_tasks for all to authenticated
+  using (public.is_household_member(household_id))
+  with check (
+    public.is_household_member(household_id)
+    and exists (
+      select 1 from public.family_profiles fp
+      where fp.id = created_by_profile_id
+        and fp.household_id = household_tasks.household_id
+    )
+    and (
+      assigned_profile_id is null
+      or exists (
+        select 1 from public.family_profiles fp
+        where fp.id = assigned_profile_id
+          and fp.household_id = household_tasks.household_id
+      )
+    )
+  );
 
 create policy "Household members can access transactions"
   on public.transactions for all to authenticated
@@ -587,6 +629,9 @@ begin
   end if;
   if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'family_profiles') then
     alter publication supabase_realtime add table public.family_profiles;
+  end if;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'household_tasks') then
+    alter publication supabase_realtime add table public.household_tasks;
   end if;
 end;
 $$;

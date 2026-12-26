@@ -14,6 +14,7 @@ import {
   House,
   Lightbulb,
   LoaderCircle,
+  ListChecks,
   LogOut,
   Minus,
   Pencil,
@@ -41,7 +42,7 @@ import {
 } from "@/lib/maintenance-units";
 import { getSmartSwitches } from "@/lib/smart-device-status";
 
-type Tab = "home" | "finance" | "pantry" | "maintenance" | "smart";
+type Tab = "home" | "finance" | "pantry" | "tasks" | "maintenance" | "smart";
 type InventoryItem = {
   id: string;
   name: string;
@@ -81,6 +82,17 @@ type Maintenance = {
   next_due_date: string | null;
   estimated_cost: number | null;
 };
+type HouseholdTask = {
+  id: string;
+  title: string;
+  description: string;
+  due_date: string | null;
+  status: "pending" | "completed";
+  assigned_profile_id: string | null;
+  created_by_profile_id: string;
+  created_at: string;
+  completed_at: string | null;
+};
 type SmartEvent = {
   id: string;
   source: string;
@@ -97,7 +109,7 @@ type SmartDevice = {
   state: { code?: string; value?: unknown }[];
   last_synced_at: string | null;
 };
-type Modal = "transaction" | "bill" | "inventory" | "maintenance" | "profile" | "settings" | null;
+type Modal = "transaction" | "bill" | "inventory" | "task" | "maintenance" | "profile" | "settings" | null;
 
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const inventoryUnits = ["un", "L", "ml", "Kg", "g"] as const;
@@ -114,12 +126,13 @@ const stockAdjustmentAmount = (unit: string) => {
 };
 const dateLabel = (date: string) => new Date(`${date.slice(0, 10)}T12:00:00`).toLocaleDateString("pt-BR", { day: "numeric", month: "short" });
 const dateTimeLabel = (date: string) => new Date(date).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
-const navItems: { id: Tab; label: string; icon: typeof House }[] = [
-  { id: "home", label: "Início", icon: House },
-  { id: "finance", label: "Financeiro", icon: Wallet },
-  { id: "pantry", label: "Despensa", icon: Refrigerator },
-  { id: "maintenance", label: "Manutenção", icon: Wrench },
-  { id: "smart", label: "Casa", icon: Wifi },
+const navItems: { id: Tab; label: string; mobileLabel: string; icon: typeof House }[] = [
+  { id: "home", label: "Início", mobileLabel: "Início", icon: House },
+  { id: "finance", label: "Financeiro", mobileLabel: "Finanças", icon: Wallet },
+  { id: "pantry", label: "Despensa", mobileLabel: "Despensa", icon: Refrigerator },
+  { id: "tasks", label: "Tarefas", mobileLabel: "Tarefas", icon: ListChecks },
+  { id: "maintenance", label: "Manutenção", mobileLabel: "Manut.", icon: Wrench },
+  { id: "smart", label: "Casa", mobileLabel: "Casa", icon: Wifi },
 ];
 
 export default function HomePage() {
@@ -134,8 +147,10 @@ export default function HomePage() {
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [bills, setBills] = useState<Bill[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [tasks, setTasks] = useState<HouseholdTask[]>([]);
   const [profiles, setProfiles] = useState<FamilyProfile[]>([]);
   const [financeProfileFilter, setFinanceProfileFilter] = useState("family");
+  const [taskStatusFilter, setTaskStatusFilter] = useState<"pending" | "completed">("pending");
   const [maintenances, setMaintenances] = useState<Maintenance[]>([]);
   const [events, setEvents] = useState<SmartEvent[]>([]);
   const [smartDevices, setSmartDevices] = useState<SmartDevice[]>([]);
@@ -144,6 +159,7 @@ export default function HomePage() {
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<Modal>(null);
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [taskCreatorProfileId, setTaskCreatorProfileId] = useState("");
   const [inventoryUnit, setInventoryUnit] = useState<(typeof inventoryUnits)[number]>("un");
   const [maintenanceTriggerType, setMaintenanceTriggerType] = useState<MaintenanceTriggerType>("calendar");
   const [maintenanceUnit, setMaintenanceUnit] = useState<MaintenanceUnit>("dias");
@@ -205,6 +221,7 @@ export default function HomePage() {
         { data: inventoryData, error: inventoryError },
         { data: billsData, error: billsError },
         { data: transactionsData, error: transactionsError },
+        { data: tasksData, error: tasksError },
         { data: profilesData, error: profilesError },
         { data: maintenanceData, error: maintenanceError },
         { data: eventsData, error: eventsError },
@@ -215,6 +232,7 @@ export default function HomePage() {
         supabase.from("inventory_items").select("*").eq("household_id", id).order("name"),
         supabase.from("bills").select("*").eq("household_id", id).order("due_date"),
         supabase.from("transactions").select("*").eq("household_id", id).order("date", { ascending: false }).limit(100),
+        supabase.from("household_tasks").select("*").eq("household_id", id).order("created_at", { ascending: false }),
         supabase.from("family_profiles").select("id,name").eq("household_id", id).order("created_at"),
         supabase.from("maintenances").select("*").eq("household_id", id).order("next_due_date"),
         supabase.from("smart_events").select("*").eq("household_id", id).order("created_at", { ascending: false }).limit(30),
@@ -225,6 +243,7 @@ export default function HomePage() {
       if (inventoryError) throw inventoryError;
       if (billsError) throw billsError;
       if (transactionsError) throw transactionsError;
+      if (tasksError) throw tasksError;
       if (profilesError) throw profilesError;
       if (maintenanceError) throw maintenanceError;
       if (eventsError) throw eventsError;
@@ -246,6 +265,7 @@ export default function HomePage() {
       setInventory((inventoryData ?? []) as InventoryItem[]);
       setBills((billsData ?? []) as Bill[]);
       setTransactions((transactionsData ?? []) as Transaction[]);
+      setTasks((tasksData ?? []) as HouseholdTask[]);
       setProfiles(resolvedProfiles);
       setMaintenances((maintenanceData ?? []) as Maintenance[]);
       setEvents((eventsData ?? []) as SmartEvent[]);
@@ -270,6 +290,7 @@ export default function HomePage() {
       .on("postgres_changes", { event: "*", schema: "public", table: "maintenances", filter: `household_id=eq.${householdId}` }, () => void refresh())
       .on("postgres_changes", { event: "*", schema: "public", table: "smart_devices", filter: `household_id=eq.${householdId}` }, () => void refresh())
       .on("postgres_changes", { event: "*", schema: "public", table: "family_profiles", filter: `household_id=eq.${householdId}` }, () => void refresh())
+      .on("postgres_changes", { event: "*", schema: "public", table: "household_tasks", filter: `household_id=eq.${householdId}` }, () => void refresh())
       .subscribe();
     return () => { void supabase.removeChannel(channel); };
   }, [supabase, householdId, refresh]);
@@ -303,6 +324,17 @@ export default function HomePage() {
   const inventoryForecast = getInventoryForecast(inventory);
   const upcomingRestockForecast = getUpcomingRestockForecast(inventory).slice(0, 4);
   const inventoryForecastById = new Map(inventoryForecast.map((item) => [item.id, item]));
+  const visibleTasks = tasks
+    .filter((task) => task.status === taskStatusFilter)
+    .sort((left, right) => {
+      const dueDateOrder = (left.due_date ?? "9999-12-31").localeCompare(right.due_date ?? "9999-12-31");
+      return dueDateOrder || right.created_at.localeCompare(left.created_at);
+    });
+  const pendingTasks = tasks.filter((task) => task.status === "pending");
+  const upcomingTasks = [...pendingTasks]
+    .sort((left, right) => (left.due_date ?? "9999-12-31").localeCompare(right.due_date ?? "9999-12-31"))
+    .slice(0, 3);
+  const unassignedTasks = pendingTasks.filter((task) => !task.assigned_profile_id);
   const pendingBills = bills.filter((bill) => !bill.paid);
   const devicesWithSwitches = smartDevices
     .map((device) => ({ device, switches: getSmartSwitches(device.state ?? []) }))
@@ -315,6 +347,14 @@ export default function HomePage() {
     setMaintenanceUnit("dias");
     setMaintenanceTarget(String(defaultMaintenanceTarget("dias")));
     setModal("maintenance");
+  }
+
+  function openTaskModal() {
+    const creatorProfileId = profiles.some((profile) => profile.id === financeProfileFilter)
+      ? financeProfileFilter
+      : profiles[0]?.id ?? "";
+    setTaskCreatorProfileId(creatorProfileId);
+    setModal("task");
   }
 
   function changeMaintenanceType(value: string) {
@@ -423,6 +463,20 @@ export default function HomePage() {
           estimated_cost: Number(form.get("estimated_cost")) || null,
         });
         if (insertError) throw insertError;
+      } else if (modal === "task") {
+        const creatorProfileId = String(form.get("created_by_profile_id") ?? "");
+        const rawAssigneeId = String(form.get("assigned_profile_id") ?? "none");
+        if (!creatorProfileId) throw new Error("Escolha o perfil que está criando a tarefa.");
+        const { error: insertError } = await supabase.from("household_tasks").insert({
+          household_id: householdId,
+          title,
+          description: String(form.get("description") ?? "").trim(),
+          due_date: String(form.get("due_date") ?? "") || null,
+          status: "pending",
+          assigned_profile_id: rawAssigneeId === "none" ? null : rawAssigneeId,
+          created_by_profile_id: creatorProfileId,
+        });
+        if (insertError) throw insertError;
       }
       setModal(null);
     }, "Salvo com sucesso.");
@@ -497,6 +551,18 @@ export default function HomePage() {
         if (transactionError) throw transactionError;
       }
     }, "Manutenção concluída.");
+  }
+
+  async function toggleTaskStatus(task: HouseholdTask) {
+    if (!supabase) return;
+    const completed = task.status === "pending";
+    await runAction(async () => {
+      const { error: updateError } = await supabase.from("household_tasks").update({
+        status: completed ? "completed" : "pending",
+        completed_at: completed ? new Date().toISOString() : null,
+      }).eq("id", task.id).eq("household_id", householdId);
+      if (updateError) throw updateError;
+    }, completed ? "Tarefa concluída." : "Tarefa reaberta.");
   }
 
   async function simulate(eventType: string, payload: Record<string, unknown> = {}) {
@@ -620,26 +686,25 @@ export default function HomePage() {
   }
 
   return (
-    <div className="min-h-[100svh] bg-[#E5E5EA] md:px-4 md:py-4">
-      <div className="mx-auto min-h-[100svh] w-full max-w-md bg-ios-background shadow-card md:min-h-[calc(100svh-2rem)] md:max-w-7xl md:rounded-3xl">
-      <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-[#E5E5EA]/80 bg-white/90 px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] backdrop-blur-xl md:px-6 md:py-4 lg:px-8">
+    <div className="min-h-[100svh] w-full bg-ios-background">
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-[#E5E5EA]/80 bg-white/90 px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] backdrop-blur-xl md:px-6 md:py-4 xl:px-8">
         <div className="flex items-center gap-2.5">
           <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-blue-500 via-indigo-500 to-purple-600 text-white shadow-sm"><House size={19} /></div>
           <div><h1 className="text-[17px] font-bold leading-tight tracking-tight">LarEmDia</h1><p className="text-[11px] font-medium leading-tight text-gray-500">Sistema da casa · {householdName}</p></div>
         </div>
-        <nav aria-label="Navegação principal" className="hidden items-center gap-1 md:flex">
-          {navItems.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => setTab(id)} aria-current={tab === id ? "page" : undefined} className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-semibold transition lg:px-3 ${tab === id ? "bg-blue-50 text-ios-blue" : "text-gray-500 hover:bg-gray-100 hover:text-gray-800"}`}><Icon size={17} /><span>{label}</span></button>)}
+        <nav aria-label="Navegação principal" className="hidden min-w-0 flex-1 items-center justify-center gap-0.5 md:flex">
+          {navItems.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => setTab(id)} aria-current={tab === id ? "page" : undefined} className={`flex shrink-0 items-center gap-1 rounded-xl px-1.5 py-2 text-[10px] font-semibold transition lg:gap-1.5 lg:px-2 lg:text-[11px] xl:text-xs ${tab === id ? "bg-blue-50 text-ios-blue" : "text-gray-500 hover:bg-gray-100 hover:text-gray-800"}`}><Icon size={16} /><span>{label}</span></button>)}
         </nav>
         <button onClick={() => setModal("settings")} aria-label={`Configurações e sair de ${userEmail}`} className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-gray-600 transition hover:bg-gray-100"><Settings size={19} /></button>
       </header>
 
-      <main className="mx-auto w-full max-w-6xl space-y-5 px-4 pb-28 pt-4 sm:px-6 md:pb-8 md:pt-6 lg:px-8">
+      <main className="w-full space-y-5 px-4 pb-28 pt-4 sm:px-6 md:px-8 md:pb-8 md:pt-6 xl:px-10 2xl:px-12">
         {error && <div role="alert" className="flex items-start gap-2 rounded-2xl bg-red-50 px-4 py-3 text-sm text-ios-red"><AlertTriangle size={18} className="mt-0.5 shrink-0" /><span>{error}</span><button className="ml-auto font-semibold" onClick={() => setError("")}>OK</button></div>}
         {notice && <div role="status" className="rounded-2xl bg-green-50 px-4 py-3 text-sm font-medium text-green-700">{notice}</div>}
         {loading && !inventory.length && !transactions.length && <div className="flex items-center justify-center gap-2 py-12 text-sm text-gray-500"><LoaderCircle className="animate-spin" size={18} /> Carregando sua casa…</div>}
 
         {tab === "home" && (
-          <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-4">
             <section className="rounded-3xl bg-gradient-to-br from-ios-blue to-[#4BA2FF] p-5 text-white shadow-card md:col-span-2">
               <p className="text-sm text-white/80">Saldo do mês</p>
               <p className="mt-1 text-3xl font-bold tracking-tight">{money.format(totals.balance)}</p>
@@ -649,7 +714,7 @@ export default function HomePage() {
               </div>
             </section>
 
-            <Card title="Próximos vencimentos" action={<button onClick={() => { setTab("finance"); setFinanceView("bills"); }} className="text-sm font-semibold text-ios-blue">Ver todas</button>}>
+            <Card title="Próximos vencimentos" action={<button onClick={() => { setTab("finance"); setFinanceView("bills"); }} className="text-sm font-semibold text-ios-blue">Ver todas</button>} className="xl:col-span-2">
               {pendingBills.length ? pendingBills.slice(0, 3).map((bill) => <BillRow key={bill.id} bill={bill} onPay={() => void payBill(bill)} busy={busy} />) : <EmptyState text="Tudo em dia por aqui." />}
             </Card>
 
@@ -657,7 +722,11 @@ export default function HomePage() {
               {lowStock.length ? lowStock.slice(0, 3).map((item) => <div key={item.id} className="flex items-center justify-between border-t border-gray-100 py-3 first:border-0"><div><p className="font-medium">{item.name}</p><p className="text-xs text-gray-500">{item.quantity} {item.unit} · mínimo {item.min_quantity}</p></div><span className="rounded-full bg-orange-50 px-2.5 py-1 text-xs font-semibold text-ios-orange">Repor</span></div>) : <EmptyState text="Estoque em dia. Boa!" />}
             </Card>
 
-            <div className="md:col-span-2">
+            <Card title={`Tarefas pendentes · ${pendingTasks.length}`} action={<button onClick={() => setTab("tasks")} className="text-sm font-semibold text-ios-blue">Ver tarefas</button>}>
+              {upcomingTasks.length ? upcomingTasks.map((task) => <div key={task.id} className="border-t border-gray-100 py-3 first:border-0"><p className="font-medium">{task.title}</p><p className="text-xs text-gray-500">{task.assigned_profile_id ? profileLabel(task.assigned_profile_id, profiles) : "Sem responsável"}{task.due_date ? ` · até ${dateLabel(task.due_date)}` : ""}</p></div>) : <EmptyState text="Nenhuma tarefa pendente." />}
+            </Card>
+
+            <div className="md:col-span-2 xl:col-span-2">
             <AISection
               insights={insights}
               forecasts={upcomingRestockForecast}
@@ -672,7 +741,7 @@ export default function HomePage() {
         )}
 
         {tab === "finance" && (
-          <div className="mx-auto w-full max-w-5xl space-y-5">
+          <div className="w-full space-y-5">
             <Card title="Visão financeira" action={<div className="flex items-center gap-1">
               {financeProfileFilter !== "family" && <button onClick={() => { setEditingProfileId(financeProfileFilter); setModal("profile"); }} aria-label="Renomear perfil selecionado" className="grid h-9 w-9 place-items-center rounded-full bg-gray-100 text-gray-600"><Pencil size={16} /></button>}
               <button onClick={() => { setEditingProfileId(null); setModal("profile"); }} aria-label="Adicionar perfil familiar" className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue"><Plus size={19} /></button>
@@ -698,7 +767,7 @@ export default function HomePage() {
         )}
 
         {tab === "pantry" && (
-          <div className="mx-auto w-full max-w-5xl space-y-5">
+          <div className="w-full space-y-5">
             <div className="flex items-center justify-between">
               <div><p className="text-sm text-gray-500">{inventory.length} itens cadastrados</p><h2 className="text-2xl font-bold">Despensa & compras</h2></div>
               <button onClick={() => { setInventoryUnit("un"); setModal("inventory"); }} className="grid h-10 w-10 place-items-center rounded-full bg-ios-blue text-white"><Plus size={20} /></button>
@@ -725,6 +794,38 @@ export default function HomePage() {
                 <p className="px-2 text-center text-xs text-gray-500">Ao finalizar, os itens abaixo do mínimo serão repostos e o total será lançado como despesa.</p>
               </>
             )}
+          </div>
+        )}
+
+        {tab === "tasks" && (
+          <div className="space-y-5">
+            <div className="flex items-center justify-between gap-3">
+              <div><p className="text-sm text-gray-500">Organize o que precisa ser feito</p><h2 className="text-2xl font-bold">Tarefas da casa</h2></div>
+              <button onClick={openTaskModal} className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-ios-blue text-white" aria-label="Adicionar tarefa"><Plus size={20} /></button>
+            </div>
+            <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="rounded-2xl bg-white p-4 shadow-card"><p className="text-xs text-gray-500">A fazer</p><p className="mt-1 text-2xl font-bold text-ios-blue">{pendingTasks.length}</p></div>
+              <div className="rounded-2xl bg-white p-4 shadow-card"><p className="text-xs text-gray-500">Sem responsável</p><p className="mt-1 text-2xl font-bold text-ios-orange">{unassignedTasks.length}</p></div>
+              <div className="rounded-2xl bg-white p-4 shadow-card"><p className="text-xs text-gray-500">Concluídas</p><p className="mt-1 text-2xl font-bold text-ios-green">{tasks.length - pendingTasks.length}</p></div>
+            </section>
+            <div className="grid gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
+              <div className="space-y-4">
+                <Segmented value={taskStatusFilter} onChange={setTaskStatusFilter} options={[["pending", `A fazer · ${pendingTasks.length}`], ["completed", `Concluídas · ${tasks.length - pendingTasks.length}`]]} />
+                <Card title={taskStatusFilter === "pending" ? "Tarefas em aberto" : "Tarefas concluídas"}>
+                  {visibleTasks.length
+                    ? visibleTasks.map((task) => <TaskRow key={task.id} task={task} profiles={profiles} onToggle={() => void toggleTaskStatus(task)} busy={busy} />)
+                    : <EmptyState text={taskStatusFilter === "pending" ? "Nenhuma tarefa pendente. Bom trabalho!" : "As tarefas concluídas aparecerão aqui."} />}
+                </Card>
+              </div>
+              <Card title="Por responsável">
+                <p className="mb-2 text-xs leading-relaxed text-gray-500">As tarefas usam os mesmos perfis da área Financeiro.</p>
+                {profiles.map((profile) => {
+                  const count = pendingTasks.filter((task) => task.assigned_profile_id === profile.id).length;
+                  return <div key={profile.id} className="flex items-center justify-between border-t border-gray-100 py-3 first:border-0"><span className="font-medium">{profile.name}</span><span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-ios-blue">{count} pendente{count === 1 ? "" : "s"}</span></div>;
+                })}
+                {unassignedTasks.length > 0 && <div className="flex items-center justify-between border-t border-gray-100 py-3"><span className="font-medium text-gray-500">Sem responsável</span><span className="rounded-full bg-orange-50 px-2.5 py-1 text-xs font-semibold text-ios-orange">{unassignedTasks.length}</span></div>}
+              </Card>
+            </div>
           </div>
         )}
 
@@ -773,10 +874,10 @@ export default function HomePage() {
                     </div>
                     <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${device.online ? "bg-green-50 text-ios-green" : device.online === false ? "bg-gray-100 text-gray-500" : "bg-orange-50 text-ios-orange"}`}>{device.online ? "Online" : device.online === false ? "Offline" : "—"}</span>
                   </div>
-                  <div className={`mt-3 grid gap-2 ${switches.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
+                  <div className="mt-3 grid gap-2 xl:grid-cols-2">
                     {switches.map((item) => <div key={item.code} role="img" aria-label={`${item.label}: ${item.isOn ? "Ligado" : "Desligado"}`} className="flex min-w-0 items-center gap-2 rounded-xl bg-slate-50 px-2.5 py-2">
                       <div className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${item.isOn ? "bg-amber-100 text-amber-600" : "bg-white text-slate-400"}`}><Power size={16} /></div>
-                      <div className="min-w-0 flex-1"><p className="truncate text-[11px] font-semibold text-slate-700">{item.label}</p><p className={`text-xs font-bold ${item.isOn ? "text-ios-green" : "text-slate-500"}`}>{item.isOn ? "Ligado" : "Desligado"}</p></div>
+                      <div className="min-w-0 flex-1"><p className="break-words text-xs font-semibold leading-tight text-slate-700">{item.label}</p><p className={`text-xs font-bold ${item.isOn ? "text-ios-green" : "text-slate-500"}`}>{item.isOn ? "Ligado" : "Desligado"}</p></div>
                       <span className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${item.isOn ? "bg-ios-green" : "bg-slate-300"}`}><span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${item.isOn ? "translate-x-[22px]" : "translate-x-0.5"}`} /></span>
                     </div>)}
                   </div>
@@ -801,9 +902,9 @@ export default function HomePage() {
         )}
       </main>
 
-      <nav aria-label="Navegação principal" className="fixed inset-x-0 bottom-0 z-20 mx-auto w-full max-w-md border-t border-black/5 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden">
-        <div className="mx-auto grid max-w-md grid-cols-5 px-1 pt-2">
-          {navItems.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => setTab(id)} className={`flex min-h-14 flex-col items-center justify-center gap-1 text-[10px] font-medium ${tab === id ? "text-ios-blue" : "text-gray-500"}`}><Icon size={21} strokeWidth={tab === id ? 2.5 : 1.8} /><span>{label}</span></button>)}
+      <nav aria-label="Navegação principal" className="fixed inset-x-0 bottom-0 z-20 w-full border-t border-black/5 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden">
+        <div className="mx-auto grid w-full max-w-lg grid-cols-6 px-1 pt-2">
+          {navItems.map(({ id, mobileLabel, icon: Icon }) => <button key={id} onClick={() => setTab(id)} aria-current={tab === id ? "page" : undefined} className={`flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 text-[9px] font-medium ${tab === id ? "text-ios-blue" : "text-gray-500"}`}><Icon size={19} strokeWidth={tab === id ? 2.5 : 1.8} /><span className="truncate">{mobileLabel}</span></button>)}
         </div>
       </nav>
 
@@ -833,6 +934,15 @@ export default function HomePage() {
             <Field label="Vencimento"><input name="due_date" type="date" required className={inputClass} /></Field>
             <label className="flex items-center gap-2 py-1 text-sm"><input name="recurring" type="checkbox" className="h-4 w-4 accent-[#007AFF]" /> Conta recorrente</label>
           </>}
+          {modal === "task" && <>
+            <Field label="Detalhes (opcional)"><textarea name="description" rows={3} maxLength={500} className={inputClass} placeholder="Descreva o que precisa ser feito" /></Field>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="Responsável"><select name="assigned_profile_id" defaultValue="none" className={inputClass}><option value="none">Sem responsável</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></Field>
+              <Field label="Prazo (opcional)"><input name="due_date" type="date" className={inputClass} /></Field>
+            </div>
+            <Field label="Criado por"><select name="created_by_profile_id" value={taskCreatorProfileId} onChange={(event) => setTaskCreatorProfileId(event.target.value)} required className={inputClass}><option value="">Selecione o perfil</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></Field>
+            <p className="text-xs leading-relaxed text-gray-500">Como a família usa o mesmo login, escolha o perfil da pessoa que está criando esta tarefa.</p>
+          </>}
           {modal === "inventory" && <>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Quantidade"><input name="quantity" type="number" min="0" step={inventoryUnit === "L" || inventoryUnit === "Kg" ? "0.1" : "1"} defaultValue="0" required className={inputClass} /></Field>
@@ -853,13 +963,12 @@ export default function HomePage() {
         </form>
         }
       </ModalShell>}
-      </div>
     </div>
   );
 }
 
-function Card({ title, action, children }: { title?: string; action?: ReactNode; children: ReactNode }) {
-  return <section className="rounded-2xl bg-white p-4 shadow-card"><div className="mb-2 flex items-center justify-between">{title && <h2 className="font-semibold tracking-tight">{title}</h2>}{action}</div>{children}</section>;
+function Card({ title, action, children, className = "" }: { title?: string; action?: ReactNode; children: ReactNode; className?: string }) {
+  return <section className={`min-w-0 rounded-2xl bg-white p-4 shadow-card ${className}`}><div className="mb-2 flex items-center justify-between gap-3">{title && <h2 className="font-semibold tracking-tight">{title}</h2>}{action}</div>{children}</section>;
 }
 
 function EmptyState({ text }: { text: string }) {
@@ -876,6 +985,40 @@ function BillRow({ bill, onPay, busy, profileName }: { bill: Bill; onPay: () => 
     <div className="min-w-0 flex-1"><p className="truncate font-medium">{bill.title}</p><p className="text-xs text-gray-500">{bill.category} · vence {dateLabel(bill.due_date)}{profileName ? ` · ${profileName}` : ""}</p></div>
     <div className="text-right"><p className="text-sm font-semibold">{money.format(bill.amount)}</p>{bill.paid ? <p className="text-[11px] text-ios-green">Paga</p> : <button disabled={busy} onClick={onPay} className="mt-1 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-ios-blue disabled:opacity-50">Pagar</button>}</div>
   </div>;
+}
+
+function TaskRow({ task, profiles, onToggle, busy }: {
+  task: HouseholdTask;
+  profiles: FamilyProfile[];
+  onToggle: () => void;
+  busy: boolean;
+}) {
+  const completed = task.status === "completed";
+  const overdue = !completed && task.due_date && new Date(`${task.due_date}T23:59:59`) < new Date();
+  const assignee = task.assigned_profile_id
+    ? profileLabel(task.assigned_profile_id, profiles)
+    : "Sem responsável";
+
+  return <article className="flex items-start gap-3 border-t border-gray-100 py-3 first:border-0">
+    <button
+      type="button"
+      aria-label={completed ? `Reabrir tarefa: ${task.title}` : `Concluir tarefa: ${task.title}`}
+      aria-pressed={completed}
+      onClick={onToggle}
+      disabled={busy}
+      className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full border transition disabled:opacity-50 ${completed ? "border-ios-green bg-ios-green text-white" : "border-gray-300 bg-white text-transparent hover:border-ios-blue"}`}
+    ><Check size={16} /></button>
+    <div className="min-w-0 flex-1">
+      <h3 className={`break-words font-semibold ${completed ? "text-gray-400 line-through" : "text-gray-900"}`}>{task.title}</h3>
+      {task.description && <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-gray-600">{task.description}</p>}
+      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-gray-500">
+        <span>Responsável: {assignee}</span>
+        <span>Criada por: {profileLabel(task.created_by_profile_id, profiles)}</span>
+        <span>{dateTimeLabel(task.created_at)}</span>
+        {task.due_date && <span className={overdue ? "font-semibold text-ios-red" : ""}>{overdue ? "Atrasada · " : "Prazo · "}{dateLabel(task.due_date)}</span>}
+      </div>
+    </div>
+  </article>;
 }
 
 function Segmented<T extends string>({ value, onChange, options }: { value: T; onChange: (value: T) => void; options: [T, string][] }) {
@@ -926,6 +1069,7 @@ function modalTitle(modal: Exclude<Modal, null>) {
     transaction: "Nova movimentação",
     bill: "Nova conta",
     inventory: "Adicionar à despensa",
+    task: "Nova tarefa",
     maintenance: "Nova manutenção",
     profile: "Novo perfil familiar",
     settings: "Configurações",

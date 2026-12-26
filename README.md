@@ -73,6 +73,10 @@ Na primeira abertura, o app cria os perfis **Eu** e **Esposa**, que podem ser re
 
 Esses perfis organizam os lançamentos, mas não são contas nem barreiras de privacidade: como o login é compartilhado, qualquer pessoa que use essa conta pode trocar de perfil e consultar os dados.
 
+### Tarefas da casa
+
+A aba **Tarefas** permite registrar título, detalhes e prazo, atribuir a tarefa a um perfil existente ou deixá-la sem responsável, e marcar como concluída ou reabri-la. O perfil **Criado por** também é selecionado na criação: como todos usam o mesmo login, o sistema não consegue inferir automaticamente quem está usando o aparelho. O schema protege a tabela por `household_id` e valida que os perfis escolhidos pertencem à casa.
+
 ### Unidades e previsões da despensa
 
 Os novos itens usam uma unidade padronizada: `un`, `L`, `ml`, `Kg` ou `g`. O schema também normaliza unidades antigas para essas opções. Os ajustes rápidos alteram `1 un`, `0,1 L`, `50 ml`, `0,1 Kg` ou `10 g`. Ao registrar saídas e reposições, o app aprende o intervalo médio de consumo. Com pelo menos dois registros de consumo desde a última reposição, a tela pode estimar quantos dias o estoque restante deve durar e destacar itens para planejar a próxima compra. São estimativas, não garantias.
@@ -83,7 +87,7 @@ Ao pedir uma análise, a Inteligência LarEmDia envia ao Gemini o estoque, as m�
 
 Manutenções por calendário usam `dias`, `meses` ou `anos`; manutenções por uso usam `horas` ou `ciclos`. Ao concluir uma manutenção por calendário, a próxima data é calculada usando o intervalo e a unidade escolhidos. Execute novamente `supabase/schema.sql` para normalizar registros existentes e aplicar a validação dessas opções.
 
-A navegação inferior permanece no celular; em telas médias e grandes ela passa para o cabeçalho. O dashboard, as manutenções e a casa inteligente usam grades com mais colunas conforme o espaço disponível.
+A interface ocupa toda a tela, sem moldura centralizada. A navegação inferior permanece no celular; em telas médias e grandes ela passa para o cabeçalho. O dashboard, as manutenções e a casa inteligente usam grades com mais colunas conforme o espaço disponível.
 
 ## Chaves opcionais
 
