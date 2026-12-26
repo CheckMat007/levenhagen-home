@@ -1,4 +1,5 @@
-import { TuyaContext } from "@tuya/tuya-connector-nodejs";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 type TuyaDevice = {
   id?: string;
@@ -18,8 +19,51 @@ function normalizeStatus(status: unknown) {
   });
 }
 
+function getSignature(
+  method: string,
+  path: string,
+  accessId: string,
+  secret: string,
+  accessToken?: string,
+) {
+  const timestamp = Date.now().toString();
+  const nonce = randomUUID().replaceAll("-", "");
+  const bodyHash = createHash("sha256").update("").digest("hex");
+  const stringToSign = `${method}\n${bodyHash}\n\n${path}`;
+  const message = `${accessId}${accessToken ?? ""}${timestamp}${nonce}${stringToSign}`;
+  const signature = createHmac("sha256", secret).update(message).digest("hex").toUpperCase();
+  return {
+    client_id: accessId,
+    t: timestamp,
+    nonce,
+    sign_method: "HMAC-SHA256",
+    sign: signature,
+    ...(accessToken ? { access_token: accessToken } : {}),
+  };
+}
+
+async function requestTuya<T>(
+  baseUrl: string,
+  accessId: string,
+  secret: string,
+  path: string,
+  accessToken?: string,
+): Promise<T> {
+  const headers = getSignature("GET", path, accessId, secret, accessToken);
+  const response = await fetch(new URL(path, baseUrl), {
+    method: "GET",
+    headers,
+    cache: "no-store",
+  });
+  const result = await response.json() as { success?: unknown; msg?: unknown; result?: T };
+  if (!response.ok || result.success !== true) {
+    throw new Error(typeof result.msg === "string" ? result.msg : "A Tuya Cloud rejeitou a solicitação.");
+  }
+  return result.result as T;
+}
+
 export async function syncTuyaDevices(
-  supabase: import("@supabase/supabase-js").SupabaseClient,
+  supabase: SupabaseClient,
   householdId: string,
 ) {
   const baseUrl = process.env.TUYA_BASE_URL?.trim();
@@ -29,18 +73,40 @@ export async function syncTuyaDevices(
   if (!baseUrl || !accessKey || !secretKey || !userId) {
     throw new Error("Configure TUYA_BASE_URL, TUYA_ACCESS_ID, TUYA_ACCESS_SECRET e TUYA_USER_ID no servidor.");
   }
+  const endpoint = new URL(baseUrl);
+  const allowedHosts = new Set([
+    "openapi.tuyaus.com",
+    "openapi.tuyaeu.com",
+    "openapi.tuyacn.com",
+    "openapi.tuyain.com",
+    "openapi.tuyasa.com",
+  ]);
+  if (endpoint.protocol !== "https:" || !allowedHosts.has(endpoint.hostname) || endpoint.pathname !== "/" || endpoint.search || endpoint.hash) {
+    throw new Error("TUYA_BASE_URL precisa ser o endpoint HTTPS de região fornecido pelo projeto Tuya Cloud.");
+  }
 
-  const tuya = new TuyaContext({ baseUrl, accessKey, secretKey });
-  const response = await tuya.request<TuyaDevice[]>({
-    method: "GET",
-    path: `/v1.0/users/${encodeURIComponent(userId)}/devices`,
-  });
-  if (!response.success || !Array.isArray(response.result)) {
-    throw new Error(response.msg || "A Tuya não retornou uma lista válida de dispositivos.");
+  const tokenResult = await requestTuya<{ access_token?: string }>(
+    endpoint.origin,
+    accessKey,
+    secretKey,
+    "/v1.0/token?grant_type=1",
+  );
+  if (typeof tokenResult?.access_token !== "string" || !tokenResult.access_token) {
+    throw new Error("A Tuya Cloud não retornou um token de acesso válido.");
+  }
+  const devicesResult = await requestTuya<TuyaDevice[]>(
+    endpoint.origin,
+    accessKey,
+    secretKey,
+    `/v1.0/users/${encodeURIComponent(userId)}/devices`,
+    tokenResult.access_token,
+  );
+  if (!Array.isArray(devicesResult)) {
+    throw new Error("A Tuya Cloud não retornou uma lista válida de dispositivos.");
   }
 
   const syncedAt = new Date().toISOString();
-  const devices = response.result.map((device) => {
+  const devices = devicesResult.map((device) => {
     const externalId = device.id ?? device.device_id;
     if (!externalId) throw new Error("A resposta da Tuya contém um aparelho sem identificador.");
     return {
