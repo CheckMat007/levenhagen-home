@@ -107,8 +107,30 @@ create table if not exists public.smart_events (
   household_id uuid not null references public.households(id) on delete cascade,
   source text not null,
   event_type text not null,
+  provider_event_id text,
   payload jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
+);
+
+alter table public.smart_events add column if not exists provider_event_id text;
+create unique index if not exists smart_events_provider_event_unique_idx
+  on public.smart_events(household_id, source, provider_event_id)
+  where provider_event_id is not null;
+
+create table if not exists public.smart_devices (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  provider text not null check (provider in ('tuya', 'lg_thinq', 'smartthings')),
+  external_id text not null,
+  name text not null,
+  device_category text,
+  online boolean,
+  state jsonb not null default '{}'::jsonb,
+  metadata jsonb not null default '{}'::jsonb,
+  last_synced_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (household_id, provider, external_id)
 );
 
 create table if not exists public.ai_insights (
@@ -126,6 +148,7 @@ alter table public.inventory_items enable row level security;
 alter table public.consumption_logs enable row level security;
 alter table public.maintenances enable row level security;
 alter table public.smart_events enable row level security;
+alter table public.smart_devices enable row level security;
 alter table public.ai_insights enable row level security;
 
 drop policy if exists "Authenticated users can create households" on public.households;
@@ -139,6 +162,7 @@ drop policy if exists "Household members can access inventory" on public.invento
 drop policy if exists "Household members can access consumption logs" on public.consumption_logs;
 drop policy if exists "Household members can access maintenances" on public.maintenances;
 drop policy if exists "Household members can access smart events" on public.smart_events;
+drop policy if exists "Household owners can access smart devices" on public.smart_devices;
 drop policy if exists "Household members can access AI insights" on public.ai_insights;
 
 create policy "Members can read their households"
@@ -175,6 +199,10 @@ create policy "Household members can access maintenances"
   with check (public.is_household_member(household_id));
 create policy "Household members can access smart events"
   on public.smart_events for all to authenticated
+  using (public.is_household_member(household_id))
+  with check (public.is_household_member(household_id));
+create policy "Household owners can access smart devices"
+  on public.smart_devices for all to authenticated
   using (public.is_household_member(household_id))
   with check (public.is_household_member(household_id));
 create policy "Household members can access AI insights"
@@ -359,6 +387,9 @@ begin
   end if;
   if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'maintenances') then
     alter publication supabase_realtime add table public.maintenances;
+  end if;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'smart_devices') then
+    alter publication supabase_realtime add table public.smart_devices;
   end if;
 end;
 $$;

@@ -69,6 +69,15 @@ type SmartEvent = {
   payload: Record<string, unknown>;
   created_at: string;
 };
+type SmartDevice = {
+  id: string;
+  provider: string;
+  name: string;
+  device_category: string | null;
+  online: boolean | null;
+  state: { code?: string; value?: unknown }[];
+  last_synced_at: string | null;
+};
 type Modal = "transaction" | "bill" | "inventory" | "maintenance" | null;
 
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
@@ -96,6 +105,7 @@ export default function HomePage() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [maintenances, setMaintenances] = useState<Maintenance[]>([]);
   const [events, setEvents] = useState<SmartEvent[]>([]);
+  const [smartDevices, setSmartDevices] = useState<SmartDevice[]>([]);
   const [insights, setInsights] = useState<{ id: string; content: string; created_at: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -139,6 +149,7 @@ export default function HomePage() {
         { data: transactionsData, error: transactionsError },
         { data: maintenanceData, error: maintenanceError },
         { data: eventsData, error: eventsError },
+        { data: devicesData, error: devicesError },
         { data: insightsData, error: insightsError },
       ] = await Promise.all([
         supabase.from("households").select("name").eq("id", id).single(),
@@ -147,6 +158,7 @@ export default function HomePage() {
         supabase.from("transactions").select("*").eq("household_id", id).order("date", { ascending: false }).limit(100),
         supabase.from("maintenances").select("*").eq("household_id", id).order("next_due_date"),
         supabase.from("smart_events").select("*").eq("household_id", id).order("created_at", { ascending: false }).limit(30),
+        supabase.from("smart_devices").select("*").eq("household_id", id).order("name"),
         supabase.from("ai_insights").select("*").eq("household_id", id).order("created_at", { ascending: false }).limit(5),
       ]);
       if (householdError) throw householdError;
@@ -155,6 +167,7 @@ export default function HomePage() {
       if (transactionsError) throw transactionsError;
       if (maintenanceError) throw maintenanceError;
       if (eventsError) throw eventsError;
+      if (devicesError) throw devicesError;
       if (insightsError) throw insightsError;
       setHouseholdName(household.name);
       setInventory((inventoryData ?? []) as InventoryItem[]);
@@ -162,6 +175,7 @@ export default function HomePage() {
       setTransactions((transactionsData ?? []) as Transaction[]);
       setMaintenances((maintenanceData ?? []) as Maintenance[]);
       setEvents((eventsData ?? []) as SmartEvent[]);
+      setSmartDevices((devicesData ?? []) as SmartDevice[]);
       setInsights((insightsData ?? []) as typeof insights);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Não foi possível carregar os dados da casa.");
@@ -180,6 +194,7 @@ export default function HomePage() {
       .on("postgres_changes", { event: "*", schema: "public", table: "inventory_items", filter: `household_id=eq.${householdId}` }, () => void refresh())
       .on("postgres_changes", { event: "*", schema: "public", table: "bills", filter: `household_id=eq.${householdId}` }, () => void refresh())
       .on("postgres_changes", { event: "*", schema: "public", table: "maintenances", filter: `household_id=eq.${householdId}` }, () => void refresh())
+      .on("postgres_changes", { event: "*", schema: "public", table: "smart_devices", filter: `household_id=eq.${householdId}` }, () => void refresh())
       .subscribe();
     return () => { void supabase.removeChannel(channel); };
   }, [supabase, householdId, refresh]);
@@ -353,6 +368,14 @@ export default function HomePage() {
     }, "Evento simulado.");
   }
 
+  async function syncSmartDevices() {
+    await runAction(async () => {
+      const response = await fetch("/api/smart-home/devices/sync", { method: "POST" });
+      const result = await response.json() as { synced?: number; error?: string };
+      if (!response.ok) throw new Error(result.error || "Falha ao sincronizar dispositivos.");
+    }, "Dispositivos sincronizados.");
+  }
+
   async function askAI() {
     setError("");
     setBusy(true);
@@ -500,6 +523,22 @@ export default function HomePage() {
                 <button onClick={() => void simulate("ac_usage_hours", { hours: 10 })} disabled={busy} className="flex items-center justify-between rounded-xl bg-gray-50 px-3.5 py-3 text-left text-sm font-medium disabled:opacity-50">Adicionar 10h de ar-condicionado <ChevronRight size={17} className="text-gray-400" /></button>
                 <button onClick={() => { const name = window.prompt("Qual item adicionar à lista?"); if (name?.trim()) void simulate("alexa_add_item", { name: name.trim() }); }} disabled={busy} className="flex items-center justify-between rounded-xl bg-gray-50 px-3.5 py-3 text-left text-sm font-medium disabled:opacity-50">Testar comando Alexa: adicionar item <ChevronRight size={17} className="text-gray-400" /></button>
               </div>
+            </Card>
+            <Card title="Dispositivos Smart Life">
+              <p className="mb-3 text-sm text-gray-500">Sincronização de leitura. Esta etapa exibe aparelhos e status, sem enviar comandos para eles.</p>
+              <button onClick={() => void syncSmartDevices()} disabled={busy} className="mb-3 w-full rounded-xl bg-blue-50 py-2.5 text-sm font-semibold text-ios-blue disabled:opacity-50">
+                Sincronizar agora
+              </button>
+              {smartDevices.length ? smartDevices.map((device) => <div key={device.id} className="flex items-center justify-between gap-3 border-t border-gray-100 py-3 first:border-0">
+                <div className="min-w-0"><p className="truncate text-sm font-semibold">{device.name}</p><p className="text-xs text-gray-500">{device.provider === "tuya" ? "Smart Life" : device.provider}{device.device_category ? ` · ${device.device_category}` : ""}</p>
+                  {device.state?.length > 0 && <p className="mt-1 truncate text-xs text-gray-600">{device.state.map((status) => {
+                    if (typeof status.value === "boolean" && /^switch(_\d+)?$/.test(status.code ?? "")) return status.value ? "Ligado" : "Desligado";
+                    return `${status.code ?? "Status"}: ${String(status.value)}`;
+                  }).join(" · ")}</p>}
+                </div>
+                <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${device.online ? "bg-green-50 text-ios-green" : device.online === false ? "bg-gray-100 text-gray-500" : "bg-orange-50 text-ios-orange"}`}>{device.online ? "Online" : device.online === false ? "Offline" : "Status indisponível"}</span>
+              </div>) : <EmptyState text="Ainda não há dispositivos sincronizados." />}
+              {smartDevices.some((device) => device.last_synced_at) && <p className="mt-2 text-xs text-gray-400">Última atualização: {dateTimeLabel(smartDevices.reduce((latest, device) => device.last_synced_at && device.last_synced_at > latest ? device.last_synced_at : latest, ""))}</p>}
             </Card>
             <Card title="Eventos recentes">
               {events.length ? events.map((item) => <div key={item.id} className="flex items-start gap-3 border-t border-gray-100 py-3 first:border-0"><div className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full bg-blue-50 text-ios-blue"><Wifi size={15} /></div><div className="min-w-0 flex-1"><p className="break-words text-sm font-medium">{eventLabel(item.event_type)}</p><p className="mt-0.5 text-xs text-gray-500">{item.source} · {dateTimeLabel(item.created_at)}</p></div></div>) : <EmptyState text="Ainda não recebemos eventos." />}

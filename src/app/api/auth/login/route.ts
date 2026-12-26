@@ -4,6 +4,8 @@ import { createClient } from "@/lib/supabase/server";
 type CaptchaVerification = {
   success: boolean;
   hostname?: string;
+  action?: string;
+  score?: number;
 };
 
 export async function POST(request: Request) {
@@ -45,7 +47,15 @@ export async function POST(request: Request) {
 
     const captcha = await verification.json() as CaptchaVerification;
     const requestHostname = new URL(request.url).hostname.toLowerCase();
-    if (!captcha.success || captcha.hostname?.toLowerCase() !== requestHostname) {
+    if (
+      !captcha.success ||
+      captcha.hostname?.toLowerCase() !== requestHostname ||
+      captcha.action !== "login" ||
+      typeof captcha.score !== "number" ||
+      !Number.isFinite(captcha.score) ||
+      captcha.score < 0.5 ||
+      captcha.score > 1
+    ) {
       return NextResponse.json({ error: "A verificação reCAPTCHA falhou. Tente novamente." }, { status: 400 });
     }
 
