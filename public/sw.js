@@ -8,8 +8,8 @@ self.addEventListener("push", (event) => {
 
   event.waitUntil(self.registration.showNotification(payload.title || "LarEmDia", {
     body: payload.body || "Há uma atualização importante da sua casa.",
-    icon: "/icons/icon-192.svg",
-    badge: "/icons/icon-192.svg",
+    icon: "/icons/icon-192.png",
+    badge: "/icons/icon-192.png",
     data: { url: payload.url || "/" },
   }));
 });

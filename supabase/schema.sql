@@ -99,6 +99,23 @@ alter table public.inventory_items
 alter table public.inventory_items
   add column if not exists low_stock_episode integer not null default 0;
 
+update public.inventory_items
+set unit = case
+  when lower(trim(unit)) in ('un', 'und', 'unid', 'unidade', 'unidades') then 'un'
+  when lower(trim(unit)) in ('l', 'litro', 'litros') then 'L'
+  when lower(trim(unit)) in ('ml', 'mililitro', 'mililitros') then 'ml'
+  when lower(trim(unit)) in ('kg', 'quilo', 'quilos', 'quilograma', 'quilogramas') then 'Kg'
+  when lower(trim(unit)) in ('g', 'grama', 'gramas') then 'g'
+  else 'un'
+end
+where unit not in ('un', 'L', 'ml', 'Kg', 'g');
+
+alter table public.inventory_items
+  drop constraint if exists inventory_items_unit_supported_check;
+alter table public.inventory_items
+  add constraint inventory_items_unit_supported_check
+  check (unit in ('un', 'L', 'ml', 'Kg', 'g'));
+
 create table if not exists public.consumption_logs (
   id uuid primary key default gen_random_uuid(),
   household_id uuid not null references public.households(id) on delete cascade,
@@ -124,6 +141,45 @@ create table if not exists public.maintenances (
   last_done_at timestamptz,
   created_at timestamptz not null default now()
 );
+
+update public.maintenances
+set unit_label = case
+  when trigger_type = 'calendar' then
+    case lower(trim(unit_label))
+      when 'dia' then 'dias'
+      when 'day' then 'dias'
+      when 'days' then 'dias'
+      when 'mes' then 'meses'
+      when 'mês' then 'meses'
+      when 'month' then 'meses'
+      when 'months' then 'meses'
+      when 'ano' then 'anos'
+      when 'year' then 'anos'
+      when 'years' then 'anos'
+      else 'dias'
+    end
+  else
+    case lower(trim(unit_label))
+      when 'hora' then 'horas'
+      when 'hour' then 'horas'
+      when 'hours' then 'horas'
+      when 'ciclo' then 'ciclos'
+      when 'cycle' then 'ciclos'
+      when 'cycles' then 'ciclos'
+      else 'horas'
+    end
+end
+where (trigger_type = 'calendar' and unit_label not in ('dias', 'meses', 'anos'))
+   or (trigger_type = 'usage' and unit_label not in ('horas', 'ciclos'));
+
+alter table public.maintenances
+  drop constraint if exists maintenances_unit_label_supported_check;
+alter table public.maintenances
+  add constraint maintenances_unit_label_supported_check
+  check (
+    (trigger_type = 'calendar' and unit_label in ('dias', 'meses', 'anos'))
+    or (trigger_type = 'usage' and unit_label in ('horas', 'ciclos'))
+  );
 
 create table if not exists public.smart_events (
   id uuid primary key default gen_random_uuid(),
@@ -423,7 +479,8 @@ declare
   target_household_id uuid;
   current_quantity numeric;
   current_average numeric;
-  previous_consumption timestamptz;
+  previous_action text;
+  previous_action_at timestamptz;
   new_quantity numeric;
   elapsed_days numeric;
 begin
@@ -446,12 +503,12 @@ begin
     if new_quantity < 0 then
       raise exception 'Insufficient inventory';
     end if;
-    select l.created_at into previous_consumption
+    select l.action, l.created_at into previous_action, previous_action_at
     from public.consumption_logs l
-    where l.item_id = target_item_id and l.action = 'consume'
+    where l.item_id = target_item_id
     order by l.created_at desc limit 1;
-    if previous_consumption is not null then
-      elapsed_days := greatest(extract(epoch from (now() - previous_consumption)) / 86400 / quantity_delta, 0);
+    if previous_action = 'consume' and previous_action_at is not null then
+      elapsed_days := greatest(extract(epoch from (now() - previous_action_at)) / 86400 / quantity_delta, 0.1);
     end if;
   else
     new_quantity := current_quantity + quantity_delta;

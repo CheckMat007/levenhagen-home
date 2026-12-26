@@ -73,9 +73,21 @@ Na primeira abertura, o app cria os perfis **Eu** e **Esposa**, que podem ser re
 
 Esses perfis organizam os lançamentos, mas não são contas nem barreiras de privacidade: como o login é compartilhado, qualquer pessoa que use essa conta pode trocar de perfil e consultar os dados.
 
+### Unidades e previsões da despensa
+
+Os novos itens usam uma unidade padronizada: `un`, `L`, `ml`, `Kg` ou `g`. O schema também normaliza unidades antigas para essas opções. Os ajustes rápidos alteram `1 un`, `0,1 L`, `50 ml`, `0,1 Kg` ou `10 g`. Ao registrar saídas e reposições, o app aprende o intervalo médio de consumo. Com pelo menos dois registros de consumo desde a última reposição, a tela pode estimar quantos dias o estoque restante deve durar e destacar itens para planejar a próxima compra. São estimativas, não garantias.
+
+Ao pedir uma análise, a Inteligência LarEmDia envia ao Gemini o estoque, as médias registradas e os registros recentes de consumo para sugerir reposições. Para isso, configure `GEMINI_API_KEY`. As análises são solicitadas pelo usuário; não há chamadas automáticas contínuas à IA.
+
+### Unidades de manutenção e telas maiores
+
+Manutenções por calendário usam `dias`, `meses` ou `anos`; manutenções por uso usam `horas` ou `ciclos`. Ao concluir uma manutenção por calendário, a próxima data é calculada usando o intervalo e a unidade escolhidos. Execute novamente `supabase/schema.sql` para normalizar registros existentes e aplicar a validação dessas opções.
+
+A navegação inferior permanece no celular; em telas médias e grandes ela passa para o cabeçalho. O dashboard, as manutenções e a casa inteligente usam grades com mais colunas conforme o espaço disponível.
+
 ## Chaves opcionais
 
-- **Gemini / Google AI Studio** — só para gerar dicas por IA. Obtenha uma chave em [aistudio.google.com/apikey](https://aistudio.google.com/apikey) e configure `GEMINI_API_KEY`. Sem ela, o restante do app funciona; a área de IA informa que a integração não está configurada.
+- **Gemini / Google AI Studio** — para responder perguntas e analisar estoque/consumo com IA. Obtenha uma chave em [aistudio.google.com/apikey](https://aistudio.google.com/apikey) e configure `GEMINI_API_KEY`. Sem ela, as previsões locais baseadas no histórico continuam disponíveis, mas não é possível gerar respostas do Gemini.
 - **Smart Life / Tuya Cloud** — importa nomes e estados dos dispositivos vinculados. Crie um projeto **Smart Home**, vincule a conta Smart Life e habilite as APIs de consulta. `TUYA_BASE_URL` é o endpoint do data center do projeto; `TUYA_ACCESS_ID`, `TUYA_ACCESS_SECRET` e `TUYA_USER_ID` vêm do projeto/conta vinculada. As chaves ficam somente no servidor. A sincronização é de leitura: os indicadores não enviam comandos físicos. Depois de configurar o agendamento descrito abaixo, o estado atualiza a cada 15 minutos; também é possível sincronizar manualmente. Confira a cota Trial no painel Tuya.
 - **Web Push no iPhone** — gere um par VAPID com `npx web-push generate-vapid-keys`. Configure a chave pública em `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, a privada em `VAPID_PRIVATE_KEY` e seu contato em `VAPID_SUBJECT` (por exemplo, `mailto:voce@exemplo.com`). Configure `CRON_SECRET` com um segredo aleatório forte e `SUPABASE_SERVICE_ROLE_KEY` com a chave secreta do Supabase. Guarde todos os valores privados somente na Vercel/servidor.
 - **Sincronização e avisos em segundo plano** — no Supabase, crie no Vault os segredos `larem_dia_cron_url` (URL completa `https://SEU-DOMINIO/api/cron/household`) e `larem_dia_cron_secret` (o mesmo `CRON_SECRET` da Vercel). Depois execute [`supabase/automation.sql`](./supabase/automation.sql) no SQL Editor. Isso configura `pg_cron` + `pg_net` a cada 15 minutos, sem deixar o PC ligado. Uma sincronização faz aproximadamente duas chamadas Tuya; a cada 15 minutos são cerca de 5.760 chamadas/mês. O cron também envia uma vez os avisos de contas vencendo amanhã, estoque que acabou de atingir o mínimo e manutenções vencidas/próximas. O `pg_net` mantém a requisição na fila até enviá-la; mantenha o acesso ao banco restrito e use um `CRON_SECRET` exclusivo e forte.

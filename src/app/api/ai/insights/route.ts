@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 import { getHouseholdId } from "@/lib/household";
+import { getInventoryForecast } from "@/lib/inventory-forecast";
 import { createClient } from "@/lib/supabase/server";
 
 export async function POST(request: Request) {
@@ -22,26 +23,44 @@ export async function POST(request: Request) {
     const startOfMonth = new Date();
     startOfMonth.setDate(1);
     const monthStart = startOfMonth.toISOString().slice(0, 10);
-    const [{ data: transactions, error: transactionsError }, { data: logs, error: logsError }, { data: maintenance, error: maintenanceError }] =
+    const [
+      { data: transactions, error: transactionsError },
+      { data: logs, error: logsError },
+      { data: maintenance, error: maintenanceError },
+      { data: inventoryData, error: inventoryError },
+    ] =
       await Promise.all([
         supabase.from("transactions").select("title,amount,type,category,date")
           .eq("household_id", householdId).gte("date", monthStart).limit(150),
         supabase.from("consumption_logs").select("action,quantity_delta,unit_price,created_at,inventory_items(name)")
-          .eq("household_id", householdId).order("created_at", { ascending: false }).limit(80),
-        supabase.from("maintenances").select("title,trigger_type,current_value,target_value,next_due_date,estimated_cost")
+          .eq("household_id", householdId).order("created_at", { ascending: false }).limit(200),
+        supabase.from("maintenances").select("title,trigger_type,current_value,target_value,unit_label,next_due_date,estimated_cost")
           .eq("household_id", householdId).limit(40),
+        supabase.from("inventory_items")
+          .select("id,name,category,quantity,min_quantity,unit,avg_days_per_unit")
+          .eq("household_id", householdId).order("name"),
       ]);
     if (transactionsError) throw transactionsError;
     if (logsError) throw logsError;
     if (maintenanceError) throw maintenanceError;
+    if (inventoryError) throw inventoryError;
+
+    const inventoryForecast = getInventoryForecast((inventoryData ?? []).map((item) => ({
+      ...item,
+      quantity: Number(item.quantity),
+      min_quantity: Number(item.min_quantity),
+      avg_days_per_unit: item.avg_days_per_unit === null ? null : Number(item.avg_days_per_unit),
+    })));
 
     const prompt = [
       "Você é a Inteligência LarEmDia, assistente de economia doméstica.",
-      "Responda em português brasileiro, com tom acolhedor e dicas práticas, concisas e baseadas somente nos dados fornecidos.",
-      "Não invente valores e não solicite dados pessoais. Se faltarem dados, diga isso.",
-      `Pergunta da família: ${question || "Analise o mês e sugira até três ações simples para economizar."}`,
+      "Responda em português brasileiro, com tom acolhedor e dicas práticas, claras e baseadas somente nos dados fornecidos.",
+      "Analise ativamente a despensa: use a previsão de dias até acabar quando houver histórico, destaque itens que podem acabar em até 14 dias e sugira considerá-los na próxima compra.",
+      "Não invente consumo, preços, itens, valores ou datas. Para itens sem média de uso, diga que ainda faltam registros de consumo. Não solicite dados pessoais.",
+      `Pergunta da família: ${question || "Analise a despensa e o ritmo de consumo, indique itens para comprar em breve e sugira até três ações práticas para a casa."}`,
       `Movimentações deste mês: ${JSON.stringify(transactions ?? [])}`,
-      `Variações e registros de consumo de estoque: ${JSON.stringify(logs ?? [])}`,
+      `Estoque e previsão de consumo (dias até acabar estimados pela média registrada): ${JSON.stringify(inventoryForecast)}`,
+      `Registros recentes de consumo e reposição: ${JSON.stringify(logs ?? [])}`,
       `Manutenções cadastradas: ${JSON.stringify(maintenance ?? [])}`,
     ].join("\n\n");
     const ai = new GoogleGenAI({ apiKey });

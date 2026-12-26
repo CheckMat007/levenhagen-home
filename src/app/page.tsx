@@ -30,6 +30,15 @@ import {
 } from "lucide-react";
 import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { getInventoryForecast, getUpcomingRestockForecast } from "@/lib/inventory-forecast";
+import {
+  calculateNextCalendarDueDate,
+  defaultMaintenanceTarget,
+  formatMaintenanceValue,
+  maintenanceUnitsByType,
+  type MaintenanceTriggerType,
+  type MaintenanceUnit,
+} from "@/lib/maintenance-units";
 import { getSmartSwitches } from "@/lib/smart-device-status";
 
 type Tab = "home" | "finance" | "pantry" | "maintenance" | "smart";
@@ -65,10 +74,10 @@ type Transaction = {
 type Maintenance = {
   id: string;
   title: string;
-  trigger_type: "calendar" | "usage";
+  trigger_type: MaintenanceTriggerType;
   current_value: number;
   target_value: number;
-  unit_label: string;
+  unit_label: MaintenanceUnit;
   next_due_date: string | null;
   estimated_cost: number | null;
 };
@@ -91,6 +100,18 @@ type SmartDevice = {
 type Modal = "transaction" | "bill" | "inventory" | "maintenance" | "profile" | "settings" | null;
 
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+const inventoryUnits = ["un", "L", "ml", "Kg", "g"] as const;
+const stockAdjustmentAmounts: Record<(typeof inventoryUnits)[number], number> = {
+  un: 1,
+  L: 0.1,
+  ml: 50,
+  Kg: 0.1,
+  g: 10,
+};
+const stockAdjustmentAmount = (unit: string) => {
+  const supportedUnit = inventoryUnits.find((option) => option === unit);
+  return supportedUnit ? stockAdjustmentAmounts[supportedUnit] : 1;
+};
 const dateLabel = (date: string) => new Date(`${date.slice(0, 10)}T12:00:00`).toLocaleDateString("pt-BR", { day: "numeric", month: "short" });
 const dateTimeLabel = (date: string) => new Date(date).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 const navItems: { id: Tab; label: string; icon: typeof House }[] = [
@@ -123,6 +144,10 @@ export default function HomePage() {
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<Modal>(null);
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [inventoryUnit, setInventoryUnit] = useState<(typeof inventoryUnits)[number]>("un");
+  const [maintenanceTriggerType, setMaintenanceTriggerType] = useState<MaintenanceTriggerType>("calendar");
+  const [maintenanceUnit, setMaintenanceUnit] = useState<MaintenanceUnit>("dias");
+  const [maintenanceTarget, setMaintenanceTarget] = useState(String(defaultMaintenanceTarget("dias")));
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [question, setQuestion] = useState("");
@@ -275,12 +300,37 @@ export default function HomePage() {
     : profiles.find((profile) => profile.id === financeProfileFilter)?.name ?? "Perfil";
 
   const lowStock = inventory.filter((item) => Number(item.quantity) <= Number(item.min_quantity));
+  const inventoryForecast = getInventoryForecast(inventory);
+  const upcomingRestockForecast = getUpcomingRestockForecast(inventory).slice(0, 4);
+  const inventoryForecastById = new Map(inventoryForecast.map((item) => [item.id, item]));
   const pendingBills = bills.filter((bill) => !bill.paid);
   const devicesWithSwitches = smartDevices
     .map((device) => ({ device, switches: getSmartSwitches(device.state ?? []) }))
     .filter(({ switches }) => switches.length > 0);
   const devicesWithoutSwitches = smartDevices
     .filter((device) => getSmartSwitches(device.state ?? []).length === 0);
+
+  function openMaintenanceModal() {
+    setMaintenanceTriggerType("calendar");
+    setMaintenanceUnit("dias");
+    setMaintenanceTarget(String(defaultMaintenanceTarget("dias")));
+    setModal("maintenance");
+  }
+
+  function changeMaintenanceType(value: string) {
+    if (value !== "calendar" && value !== "usage") return;
+    const unit = value === "calendar" ? "dias" : "horas";
+    setMaintenanceTriggerType(value);
+    setMaintenanceUnit(unit);
+    setMaintenanceTarget(String(defaultMaintenanceTarget(unit)));
+  }
+
+  function changeMaintenanceUnit(value: string) {
+    const unit = maintenanceUnitsByType[maintenanceTriggerType].find((option) => option === value);
+    if (!unit) return;
+    setMaintenanceUnit(unit);
+    setMaintenanceTarget(String(defaultMaintenanceTarget(unit)));
+  }
 
   function showNotice(text: string) {
     setNotice(text);
@@ -381,9 +431,11 @@ export default function HomePage() {
   async function changeStock(item: InventoryItem, action: "consume" | "restock") {
     if (!supabase) return;
     await runAction(async () => {
+      const step = stockAdjustmentAmount(item.unit);
+      const quantityDelta = action === "consume" ? Math.min(step, Number(item.quantity)) : step;
       const { error: adjustError } = await supabase.rpc("adjust_inventory_stock", {
         target_item_id: item.id,
-        quantity_delta: 1,
+        quantity_delta: quantityDelta,
         action_type: action,
       });
       if (adjustError) throw adjustError;
@@ -425,7 +477,7 @@ export default function HomePage() {
     await runAction(async () => {
       const completedAt = new Date();
       const nextDue = item.trigger_type === "calendar"
-        ? new Date(completedAt.getTime() + Number(item.target_value) * 86400000).toISOString().slice(0, 10)
+        ? calculateNextCalendarDueDate(completedAt, Number(item.target_value), item.unit_label)
         : null;
       const { error: updateError } = await supabase.from("maintenances").update({
         current_value: 0,
@@ -568,24 +620,27 @@ export default function HomePage() {
   }
 
   return (
-    <div className="min-h-[100svh] bg-[#E5E5EA]">
-      <div className="mx-auto min-h-[100svh] max-w-md bg-ios-background shadow-card">
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-[#E5E5EA]/80 bg-white/90 px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] backdrop-blur-xl">
+    <div className="min-h-[100svh] bg-[#E5E5EA] md:px-4 md:py-4">
+      <div className="mx-auto min-h-[100svh] w-full max-w-md bg-ios-background shadow-card md:min-h-[calc(100svh-2rem)] md:max-w-7xl md:rounded-3xl">
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-[#E5E5EA]/80 bg-white/90 px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] backdrop-blur-xl md:px-6 md:py-4 lg:px-8">
         <div className="flex items-center gap-2.5">
           <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-blue-500 via-indigo-500 to-purple-600 text-white shadow-sm"><House size={19} /></div>
           <div><h1 className="text-[17px] font-bold leading-tight tracking-tight">LarEmDia</h1><p className="text-[11px] font-medium leading-tight text-gray-500">Sistema da casa · {householdName}</p></div>
         </div>
-        <button onClick={() => setModal("settings")} aria-label={`Configurações e sair de ${userEmail}`} className="grid h-10 w-10 place-items-center rounded-full text-gray-600 transition hover:bg-gray-100"><Settings size={19} /></button>
+        <nav aria-label="Navegação principal" className="hidden items-center gap-1 md:flex">
+          {navItems.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => setTab(id)} aria-current={tab === id ? "page" : undefined} className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-semibold transition lg:px-3 ${tab === id ? "bg-blue-50 text-ios-blue" : "text-gray-500 hover:bg-gray-100 hover:text-gray-800"}`}><Icon size={17} /><span>{label}</span></button>)}
+        </nav>
+        <button onClick={() => setModal("settings")} aria-label={`Configurações e sair de ${userEmail}`} className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-gray-600 transition hover:bg-gray-100"><Settings size={19} /></button>
       </header>
 
-      <main className="mx-auto max-w-md space-y-5 px-4 pb-28 pt-4">
+      <main className="mx-auto w-full max-w-6xl space-y-5 px-4 pb-28 pt-4 sm:px-6 md:pb-8 md:pt-6 lg:px-8">
         {error && <div role="alert" className="flex items-start gap-2 rounded-2xl bg-red-50 px-4 py-3 text-sm text-ios-red"><AlertTriangle size={18} className="mt-0.5 shrink-0" /><span>{error}</span><button className="ml-auto font-semibold" onClick={() => setError("")}>OK</button></div>}
         {notice && <div role="status" className="rounded-2xl bg-green-50 px-4 py-3 text-sm font-medium text-green-700">{notice}</div>}
         {loading && !inventory.length && !transactions.length && <div className="flex items-center justify-center gap-2 py-12 text-sm text-gray-500"><LoaderCircle className="animate-spin" size={18} /> Carregando sua casa…</div>}
 
         {tab === "home" && (
-          <>
-            <section className="rounded-3xl bg-gradient-to-br from-ios-blue to-[#4BA2FF] p-5 text-white shadow-card">
+          <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+            <section className="rounded-3xl bg-gradient-to-br from-ios-blue to-[#4BA2FF] p-5 text-white shadow-card md:col-span-2">
               <p className="text-sm text-white/80">Saldo do mês</p>
               <p className="mt-1 text-3xl font-bold tracking-tight">{money.format(totals.balance)}</p>
               <div className="mt-5 grid grid-cols-2 gap-3">
@@ -602,12 +657,22 @@ export default function HomePage() {
               {lowStock.length ? lowStock.slice(0, 3).map((item) => <div key={item.id} className="flex items-center justify-between border-t border-gray-100 py-3 first:border-0"><div><p className="font-medium">{item.name}</p><p className="text-xs text-gray-500">{item.quantity} {item.unit} · mínimo {item.min_quantity}</p></div><span className="rounded-full bg-orange-50 px-2.5 py-1 text-xs font-semibold text-ios-orange">Repor</span></div>) : <EmptyState text="Estoque em dia. Boa!" />}
             </Card>
 
-            <AISection insights={insights} question={question} setQuestion={setQuestion} onAsk={() => void askAI()} busy={busy} />
-          </>
+            <div className="md:col-span-2">
+            <AISection
+              insights={insights}
+              forecasts={upcomingRestockForecast}
+              hasInventory={inventory.length > 0}
+              question={question}
+              setQuestion={setQuestion}
+              onAsk={() => void askAI()}
+              busy={busy}
+            />
+            </div>
+          </div>
         )}
 
         {tab === "finance" && (
-          <>
+          <div className="mx-auto w-full max-w-5xl space-y-5">
             <Card title="Visão financeira" action={<div className="flex items-center gap-1">
               {financeProfileFilter !== "family" && <button onClick={() => { setEditingProfileId(financeProfileFilter); setModal("profile"); }} aria-label="Renomear perfil selecionado" className="grid h-9 w-9 place-items-center rounded-full bg-gray-100 text-gray-600"><Pencil size={16} /></button>}
               <button onClick={() => { setEditingProfileId(null); setModal("profile"); }} aria-label="Adicionar perfil familiar" className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue"><Plus size={19} /></button>
@@ -618,7 +683,7 @@ export default function HomePage() {
               </select>
               <p className="mt-2 text-xs text-gray-500">A visão Família soma os lançamentos dos perfis e os compartilhados.</p>
             </Card>
-            <section className="grid grid-cols-3 gap-2">
+            <section className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <SummaryCard label="Entradas" amount={financeTotals.income} color="text-ios-green" />
               <SummaryCard label="Saídas" amount={financeTotals.expenses} color="text-ios-red" />
               <SummaryCard label={`Saldo · ${financeProfileName}`} amount={financeTotals.balance} color="text-ios-blue" />
@@ -629,22 +694,27 @@ export default function HomePage() {
                 (financeTransactions.length ? financeTransactions.map((item) => <div key={item.id} className="flex items-center justify-between border-t border-gray-100 py-3 first:border-0"><div className="min-w-0"><p className="truncate font-medium">{item.title}</p><p className="text-xs text-gray-500">{item.category} · {dateLabel(item.date)} · {profileLabel(item.profile_id, profiles)}</p></div><p className={`shrink-0 font-semibold ${item.type === "income" ? "text-ios-green" : "text-gray-900"}`}>{item.type === "income" ? "+" : "−"}{money.format(item.amount)}</p></div>) : <EmptyState text="Seu extrato ainda está vazio." />)}
             </Card>
             {financeView === "bills" && <button onClick={() => setModal("transaction")} className="w-full rounded-2xl bg-white py-3.5 text-sm font-semibold text-ios-blue shadow-card">Adicionar receita ou despesa</button>}
-          </>
+          </div>
         )}
 
         {tab === "pantry" && (
-          <>
+          <div className="mx-auto w-full max-w-5xl space-y-5">
             <div className="flex items-center justify-between">
               <div><p className="text-sm text-gray-500">{inventory.length} itens cadastrados</p><h2 className="text-2xl font-bold">Despensa & compras</h2></div>
-              <button onClick={() => setModal("inventory")} className="grid h-10 w-10 place-items-center rounded-full bg-ios-blue text-white"><Plus size={20} /></button>
+              <button onClick={() => { setInventoryUnit("un"); setModal("inventory"); }} className="grid h-10 w-10 place-items-center rounded-full bg-ios-blue text-white"><Plus size={20} /></button>
             </div>
             <Segmented value={pantryView} onChange={setPantryView} options={[["stock", "Estoque"], ["shopping", `Compras${lowStock.length ? ` · ${lowStock.length}` : ""}`]]} />
             {pantryView === "stock" ? (
               <Card title="Estoque da casa">
-                {inventory.length ? inventory.map((item) => <div key={item.id} className="flex items-center gap-3 border-t border-gray-100 py-3 first:border-0">
-                  <div className="min-w-0 flex-1"><p className="truncate font-medium">{item.name}</p><p className="text-xs text-gray-500">{item.category}{item.avg_days_per_unit ? ` · dura ~${Number(item.avg_days_per_unit).toFixed(0)} dias/un` : ""}</p><p className={`mt-0.5 text-sm ${Number(item.quantity) <= Number(item.min_quantity) ? "font-semibold text-ios-orange" : "text-gray-600"}`}>{item.quantity} {item.unit} <span className="font-normal text-gray-400">/ mínimo {item.min_quantity}</span></p></div>
-                  <div className="flex items-center gap-2"><button aria-label={`Consumir ${item.name}`} onClick={() => void changeStock(item, "consume")} disabled={busy || Number(item.quantity) <= 0} className="grid h-9 w-9 place-items-center rounded-full bg-gray-100 text-gray-700 disabled:opacity-40"><Minus size={16} /></button><button aria-label={`Repor ${item.name}`} onClick={() => void changeStock(item, "restock")} disabled={busy} className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue disabled:opacity-40"><Plus size={16} /></button></div>
-                </div>) : <EmptyState text="Adicione itens para acompanhar a despensa." />}
+                {inventory.length ? inventory.map((item) => {
+                  const daysUntilEmpty = inventoryForecastById.get(item.id)?.daysUntilEmpty;
+                  const adjustmentAmount = stockAdjustmentAmount(item.unit);
+                  const consumeAmount = Math.min(adjustmentAmount, Number(item.quantity));
+                  return <div key={item.id} className="flex items-center gap-3 border-t border-gray-100 py-3 first:border-0">
+                  <div className="min-w-0 flex-1"><p className="truncate font-medium">{item.name}</p><p className="text-xs text-gray-500">{item.category}{item.avg_days_per_unit ? ` · uso médio: 1 ${item.unit} a cada ~${Number(item.avg_days_per_unit).toFixed(0)} dias` : ""}</p><p className={`mt-0.5 text-sm ${Number(item.quantity) <= Number(item.min_quantity) ? "font-semibold text-ios-orange" : "text-gray-600"}`}>{item.quantity} {item.unit} <span className="font-normal text-gray-400">/ mínimo {item.min_quantity}</span></p>{daysUntilEmpty !== null && daysUntilEmpty !== undefined && <p className="mt-1 text-xs font-medium text-purple-700">No ritmo atual, estoque para ~{daysUntilEmpty} dias</p>}</div>
+                  <div className="flex items-center gap-2"><button aria-label={`Consumir ${consumeAmount} ${item.unit} de ${item.name}`} title={`Consumir ${consumeAmount} ${item.unit}`} onClick={() => void changeStock(item, "consume")} disabled={busy || Number(item.quantity) <= 0} className="grid h-9 w-9 place-items-center rounded-full bg-gray-100 text-gray-700 disabled:opacity-40"><Minus size={16} /></button><button aria-label={`Repor ${adjustmentAmount} ${item.unit} de ${item.name}`} title={`Repor ${adjustmentAmount} ${item.unit}`} onClick={() => void changeStock(item, "restock")} disabled={busy} className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue disabled:opacity-40"><Plus size={16} /></button></div>
+                </div>;
+                }) : <EmptyState text="Adicione itens para acompanhar a despensa." />}
               </Card>
             ) : (
               <>
@@ -655,31 +725,31 @@ export default function HomePage() {
                 <p className="px-2 text-center text-xs text-gray-500">Ao finalizar, os itens abaixo do mínimo serão repostos e o total será lançado como despesa.</p>
               </>
             )}
-          </>
+          </div>
         )}
 
         {tab === "maintenance" && (
-          <>
+          <div className="space-y-5">
             <div className="flex items-center justify-between">
               <div><p className="text-sm text-gray-500">Cuide da sua casa</p><h2 className="text-2xl font-bold">Manutenções</h2></div>
-              <button onClick={() => setModal("maintenance")} className="grid h-10 w-10 place-items-center rounded-full bg-ios-blue text-white"><Plus size={20} /></button>
+              <button onClick={openMaintenanceModal} className="grid h-10 w-10 place-items-center rounded-full bg-ios-blue text-white"><Plus size={20} /></button>
             </div>
-            {maintenances.length ? maintenances.map((item) => {
+            {maintenances.length ? <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{maintenances.map((item) => {
               const progress = Math.min(100, Math.round(Number(item.current_value) / Number(item.target_value) * 100));
               const due = item.next_due_date && new Date(`${item.next_due_date}T23:59:59`) < new Date();
               return <Card key={item.id}>
                 <div className="flex items-start justify-between gap-3"><div className="flex items-start gap-3"><div className={`grid h-10 w-10 place-items-center rounded-xl ${due || progress >= 90 ? "bg-orange-50 text-ios-orange" : "bg-blue-50 text-ios-blue"}`}>{item.trigger_type === "calendar" ? <CalendarDays size={19} /> : <Clock3 size={19} />}</div><div><h3 className="font-semibold">{item.title}</h3><p className="text-xs text-gray-500">{item.trigger_type === "calendar" ? `Próxima: ${item.next_due_date ? dateLabel(item.next_due_date) : "não definida"}` : `Por uso · ${item.unit_label}`}</p></div></div><span className="text-xs font-semibold text-gray-500">{progress}%</span></div>
                 <div className="mt-4 h-2 overflow-hidden rounded-full bg-gray-100"><div className={`h-full rounded-full ${progress >= 90 ? "bg-ios-orange" : "bg-ios-blue"}`} style={{ width: `${progress}%` }} /></div>
-                <div className="mt-2 flex items-center justify-between text-xs text-gray-500"><span>{item.current_value} / {item.target_value} {item.unit_label}</span>{item.estimated_cost ? <span>Estimativa {money.format(item.estimated_cost)}</span> : null}</div>
+                <div className="mt-2 flex items-center justify-between text-xs text-gray-500"><span>{formatMaintenanceValue(Number(item.current_value), item.unit_label)} / {formatMaintenanceValue(Number(item.target_value), item.unit_label)}</span>{item.estimated_cost ? <span>Estimativa {money.format(item.estimated_cost)}</span> : null}</div>
                 <button onClick={() => void completeMaintenance(item)} disabled={busy} className="mt-4 w-full rounded-xl bg-gray-100 py-2.5 text-sm font-semibold text-gray-700 disabled:opacity-50">Concluir manutenção</button>
               </Card>;
-            }) : <Card><EmptyState text="Nenhuma manutenção cadastrada." /><button onClick={() => setModal("maintenance")} className="mt-3 w-full rounded-xl bg-blue-50 py-2.5 text-sm font-semibold text-ios-blue">Adicionar manutenção</button></Card>}
-          </>
+            })}</div> : <Card><EmptyState text="Nenhuma manutenção cadastrada." /><button onClick={openMaintenanceModal} className="mt-3 w-full rounded-xl bg-blue-50 py-2.5 text-sm font-semibold text-ios-blue">Adicionar manutenção</button></Card>}
+          </div>
         )}
 
         {tab === "smart" && (
-          <>
-            <section className="rounded-3xl bg-gradient-to-br from-[#252A37] to-[#454E63] p-5 text-white shadow-card">
+          <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+            <section className="rounded-3xl bg-gradient-to-br from-[#252A37] to-[#454E63] p-5 text-white shadow-card md:col-span-2 xl:col-span-3">
               <div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-2xl bg-white/15"><Wifi size={21} /></div><div><p className="text-lg font-bold">Casa Inteligente</p><p className="text-sm text-white/70">Eventos e automações da família</p></div></div>
               <p className="mt-4 text-sm text-white/80">Este app está configurado para uso pessoal e não permite criar famílias ou convidar outras contas.</p>
             </section>
@@ -691,6 +761,7 @@ export default function HomePage() {
                 <button onClick={() => { const name = window.prompt("Qual item adicionar à lista?"); if (name?.trim()) void simulate("alexa_add_item", { name: name.trim() }); }} disabled={busy} className="flex items-center justify-between rounded-xl bg-gray-50 px-3.5 py-3 text-left text-sm font-medium disabled:opacity-50">Testar comando Alexa: adicionar item <ChevronRight size={17} className="text-gray-400" /></button>
               </div>
             </Card>
+            <div className="xl:col-span-2">
             <Card title="Interruptores e iluminação" action={<button onClick={() => void syncSmartDevices()} disabled={busy} aria-label="Atualizar aparelhos Smart Life" className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue disabled:opacity-50"><RefreshCw size={17} className={busy ? "animate-spin" : ""} /></button>}>
               <p className="mb-3 text-xs text-gray-500">Estado da nuvem Smart Life · atualização automática a cada 15 minutos após configurar o agendamento do Supabase.</p>
               {devicesWithSwitches.length ? <div className="space-y-3">
@@ -722,14 +793,15 @@ export default function HomePage() {
               </div>}
               {smartDevices.length > 0 && <button onClick={() => void syncSmartDevices()} disabled={busy} className="mt-3 w-full rounded-xl bg-blue-50 py-2.5 text-sm font-semibold text-ios-blue disabled:opacity-50">Atualizar agora</button>}
             </Card>
+            </div>
             <Card title="Eventos recentes">
               {events.length ? events.map((item) => <div key={item.id} className="flex items-start gap-3 border-t border-gray-100 py-3 first:border-0"><div className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full bg-blue-50 text-ios-blue"><Wifi size={15} /></div><div className="min-w-0 flex-1"><p className="break-words text-sm font-medium">{eventLabel(item.event_type)}</p><p className="mt-0.5 text-xs text-gray-500">{item.source} · {dateTimeLabel(item.created_at)}</p></div></div>) : <EmptyState text="Ainda não recebemos eventos." />}
             </Card>
-          </>
+          </div>
         )}
       </main>
 
-      <nav className="fixed inset-x-0 bottom-0 z-20 mx-auto w-full max-w-md border-t border-black/5 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl">
+      <nav aria-label="Navegação principal" className="fixed inset-x-0 bottom-0 z-20 mx-auto w-full max-w-md border-t border-black/5 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden">
         <div className="mx-auto grid max-w-md grid-cols-5 px-1 pt-2">
           {navItems.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => setTab(id)} className={`flex min-h-14 flex-col items-center justify-center gap-1 text-[10px] font-medium ${tab === id ? "text-ios-blue" : "text-gray-500"}`}><Icon size={21} strokeWidth={tab === id ? 2.5 : 1.8} /><span>{label}</span></button>)}
         </div>
@@ -762,13 +834,19 @@ export default function HomePage() {
             <label className="flex items-center gap-2 py-1 text-sm"><input name="recurring" type="checkbox" className="h-4 w-4 accent-[#007AFF]" /> Conta recorrente</label>
           </>}
           {modal === "inventory" && <>
-            <div className="grid grid-cols-2 gap-3"><Field label="Quantidade"><input name="quantity" type="number" min="0" step="0.1" defaultValue="0" required className={inputClass} /></Field><Field label="Unidade"><input name="unit" defaultValue="un" required className={inputClass} /></Field></div>
-            <Field label="Mínimo para alerta"><input name="min_quantity" type="number" min="0" step="0.1" defaultValue="1" required className={inputClass} /></Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Quantidade"><input name="quantity" type="number" min="0" step={inventoryUnit === "L" || inventoryUnit === "Kg" ? "0.1" : "1"} defaultValue="0" required className={inputClass} /></Field>
+              <Field label="Unidade"><select name="unit" value={inventoryUnit} onChange={(event) => { const selected = inventoryUnits.find((unit) => unit === event.target.value); if (selected) setInventoryUnit(selected); }} required className={inputClass}>{inventoryUnits.map((unit) => <option key={unit} value={unit}>{unit}</option>)}</select></Field>
+            </div>
+            <Field label="Mínimo para alerta"><input name="min_quantity" type="number" min="0" step={inventoryUnit === "L" || inventoryUnit === "Kg" ? "0.1" : "1"} defaultValue="1" required className={inputClass} /></Field>
           </>}
           {modal === "maintenance" && <>
-            <Field label="Tipo de controle"><select name="trigger_type" className={inputClass}><option value="calendar">Por calendário</option><option value="usage">Por uso</option></select></Field>
-            <div className="grid grid-cols-2 gap-3"><Field label="Meta"><input name="target_value" type="number" min="1" required defaultValue="30" className={inputClass} /></Field><Field label="Unidade"><input name="unit_label" defaultValue="dias" className={inputClass} /></Field></div>
-            <Field label="Próxima data (para calendário)"><input name="next_due_date" type="date" className={inputClass} /></Field>
+            <Field label="Tipo de controle"><select name="trigger_type" value={maintenanceTriggerType} onChange={(event) => changeMaintenanceType(event.target.value)} className={inputClass}><option value="calendar">Por calendário</option><option value="usage">Por uso</option></select></Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Intervalo"><input name="target_value" type="number" min="1" step={maintenanceUnit === "horas" ? "0.1" : "1"} required value={maintenanceTarget} onChange={(event) => setMaintenanceTarget(event.target.value)} className={inputClass} /></Field>
+              <Field label="Unidade"><select name="unit_label" value={maintenanceUnit} onChange={(event) => changeMaintenanceUnit(event.target.value)} className={inputClass}>{maintenanceUnitsByType[maintenanceTriggerType].map((unit) => <option key={unit} value={unit}>{unit}</option>)}</select></Field>
+            </div>
+            {maintenanceTriggerType === "calendar" && <Field label="Próxima data"><input name="next_due_date" type="date" className={inputClass} /></Field>}
             <Field label="Custo estimado (opcional)"><input name="estimated_cost" type="number" min="0" step="0.01" className={inputClass} placeholder="0,00" /></Field>
           </>}
           <button disabled={busy} className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-ios-blue py-3 font-semibold text-white disabled:opacity-50">{busy && <LoaderCircle size={17} className="animate-spin" />} Salvar</button>
@@ -804,12 +882,26 @@ function Segmented<T extends string>({ value, onChange, options }: { value: T; o
   return <div className="grid grid-cols-2 rounded-xl bg-[#E4E4E9] p-1">{options.map(([key, label]) => <button key={key} onClick={() => onChange(key)} className={`rounded-lg py-2.5 text-sm font-semibold ${key === value ? "bg-white text-gray-900 shadow-sm" : "text-gray-500"}`}>{label}</button>)}</div>;
 }
 
-function AISection({ insights, question, setQuestion, onAsk, busy }: { insights: { id: string; content: string; created_at: string }[]; question: string; setQuestion: (value: string) => void; onAsk: () => void; busy: boolean }) {
+function AISection({ insights, forecasts, hasInventory, question, setQuestion, onAsk, busy }: {
+  insights: { id: string; content: string; created_at: string }[];
+  forecasts: { id: string; name: string; quantity: number | string; unit: string; daysUntilEmpty: number | null }[];
+  hasInventory: boolean;
+  question: string;
+  setQuestion: (value: string) => void;
+  onAsk: () => void;
+  busy: boolean;
+}) {
   return <Card>
-    <div className="mb-3 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-purple-50 text-purple-600"><BrainCircuit size={20} /></div><div><h2 className="font-semibold">Inteligência LarEmDia</h2><p className="text-xs text-gray-500">Dicas para cuidar melhor do orçamento</p></div><Sparkles className="ml-auto text-ios-orange" size={18} /></div>
+    <div className="mb-3 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-purple-50 text-purple-600"><BrainCircuit size={20} /></div><div><h2 className="font-semibold">Inteligência LarEmDia</h2><p className="text-xs text-gray-500">Aprende o ritmo do estoque e sugere compras</p></div><Sparkles className="ml-auto text-ios-orange" size={18} /></div>
+    <div className="mb-3 rounded-xl bg-purple-50/70 p-3">
+      <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-purple-800">Previsão da despensa</p>
+      {forecasts.length
+        ? forecasts.map((item) => <div key={item.id} className="flex items-center justify-between gap-3 border-t border-purple-100 py-2 first:border-0"><div className="min-w-0"><p className="truncate text-sm font-semibold text-gray-800">{item.name}</p><p className="text-xs text-gray-600">{item.quantity} {item.unit} · estoque para ~{item.daysUntilEmpty} dias</p></div><span className="shrink-0 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-purple-800">Planejar compra</span></div>)
+        : <p className="text-xs leading-relaxed text-gray-600">{hasInventory ? "Ainda estou aprendendo o ritmo de uso. Registre algumas saídas e reposições na despensa para começar a estimar quando cada item pode acabar." : "Cadastre itens e registre saídas na despensa para eu aprender o ritmo de uso e prever reposições."}</p>}
+    </div>
     <div className="mb-3 space-y-2">{insights.length ? insights.slice(0, 2).map((item) => <div key={item.id} className="rounded-xl bg-[#F8F8FA] p-3 text-sm leading-relaxed text-gray-700">{item.content}<p className="mt-2 text-[11px] text-gray-400">{dateTimeLabel(item.created_at)}</p></div>) : <p className="text-sm text-gray-500">Peça uma dica baseada nas movimentações, no estoque e nas manutenções da família.</p>}</div>
     <form onSubmit={(event) => { event.preventDefault(); onAsk(); }} className="flex gap-2">
-      <input value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={500} placeholder="Pergunte algo ou gere dicas…" className="min-w-0 flex-1 rounded-xl bg-ios-background px-3.5 py-3 text-sm outline-none focus:ring-2 focus:ring-blue-200" />
+      <input value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={500} placeholder="Ex.: o que pode acabar em breve?" className="min-w-0 flex-1 rounded-xl bg-ios-background px-3.5 py-3 text-sm outline-none focus:ring-2 focus:ring-blue-200" />
       <button disabled={busy} aria-label="Gerar dica" className="grid w-12 shrink-0 place-items-center rounded-xl bg-ios-blue text-white disabled:opacity-50">{busy ? <LoaderCircle className="animate-spin" size={18} /> : <ArrowUpRight size={19} />}</button>
     </form>
   </Card>;
