@@ -67,11 +67,20 @@ Por fim, rode `npm install` e `npm run dev`; entre em `http://localhost:3000`.
 
 Se já executou uma versão anterior do schema, execute o novo [`supabase/schema.sql`](./supabase/schema.sql) novamente: ele remove convites e permissões de criação/entrada de famílias. Os dados existentes da casa não são apagados. Mesmo que algum membro antigo ainda conste na tabela, as políticas atuais só autorizam o usuário que criou a casa e está marcado como proprietário.
 
+### Perfis financeiros
+
+Na primeira abertura, o app cria os perfis **Eu** e **Esposa**, que podem ser renomeados ou complementados na aba **Financeiro**. Cada receita, despesa e conta pode ser atribuída a um perfil ou marcada como compartilhada. A visão **Família** soma tudo. Os registros antigos permanecem sem perfil e aparecem como **Família**, preservando os totais.
+
+Esses perfis organizam os lançamentos, mas não são contas nem barreiras de privacidade: como o login é compartilhado, qualquer pessoa que use essa conta pode trocar de perfil e consultar os dados.
+
 ## Chaves opcionais
 
 - **Gemini / Google AI Studio** — só para gerar dicas por IA. Obtenha uma chave em [aistudio.google.com/apikey](https://aistudio.google.com/apikey) e configure `GEMINI_API_KEY`. Sem ela, o restante do app funciona; a área de IA informa que a integração não está configurada.
-- **Smart Life / Tuya Cloud** — integração opcional para importar nomes e status dos aparelhos vinculados à conta Smart Life. Crie um projeto Cloud do tipo **Smart Home**, vincule nele a mesma conta usada no app Smart Life e habilite as APIs de consulta de dispositivos. Configure `TUYA_BASE_URL` com o endpoint/região exibido pelo projeto, `TUYA_ACCESS_ID` e `TUYA_ACCESS_SECRET` com as credenciais do projeto, e `TUYA_USER_ID` com o UID da conta vinculada. As credenciais ficam apenas no servidor; não as coloque em variáveis `NEXT_PUBLIC_*`. Na aba **Casa**, use **Sincronizar agora**. Essa primeira versão é manual e somente leitura; não controla interruptores nem executa sincronização em segundo plano. Confira os limites e a disponibilidade do plano Trial no próprio projeto Tuya antes de usar.
-- **Casa inteligente via webhook externo** — só se outro sistema (por exemplo, Home Assistant) for enviar eventos reais. Configure `SUPABASE_SERVICE_ROLE_KEY` e `WEBHOOK_SECRET`. Obtenha a chave `service_role`/secret em **Project Settings → API**. Ela é secreta: nunca use em variável `NEXT_PUBLIC_*`, no navegador ou em repositório. Os botões de simulação dentro do app não precisam dessas duas chaves.
+- **Smart Life / Tuya Cloud** — importa nomes e estados dos dispositivos vinculados. Crie um projeto **Smart Home**, vincule a conta Smart Life e habilite as APIs de consulta. `TUYA_BASE_URL` é o endpoint do data center do projeto; `TUYA_ACCESS_ID`, `TUYA_ACCESS_SECRET` e `TUYA_USER_ID` vêm do projeto/conta vinculada. As chaves ficam somente no servidor. A sincronização é de leitura: os indicadores não enviam comandos físicos. Depois de configurar o agendamento descrito abaixo, o estado atualiza a cada 15 minutos; também é possível sincronizar manualmente. Confira a cota Trial no painel Tuya.
+- **Web Push no iPhone** — gere um par VAPID com `npx web-push generate-vapid-keys`. Configure a chave pública em `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, a privada em `VAPID_PRIVATE_KEY` e seu contato em `VAPID_SUBJECT` (por exemplo, `mailto:voce@exemplo.com`). Configure `CRON_SECRET` com um segredo aleatório forte e `SUPABASE_SERVICE_ROLE_KEY` com a chave secreta do Supabase. Guarde todos os valores privados somente na Vercel/servidor.
+- **Sincronização e avisos em segundo plano** — no Supabase, crie no Vault os segredos `larem_dia_cron_url` (URL completa `https://SEU-DOMINIO/api/cron/household`) e `larem_dia_cron_secret` (o mesmo `CRON_SECRET` da Vercel). Depois execute [`supabase/automation.sql`](./supabase/automation.sql) no SQL Editor. Isso configura `pg_cron` + `pg_net` a cada 15 minutos, sem deixar o PC ligado. Uma sincronização faz aproximadamente duas chamadas Tuya; a cada 15 minutos são cerca de 5.760 chamadas/mês. O cron também envia uma vez os avisos de contas vencendo amanhã, estoque que acabou de atingir o mínimo e manutenções vencidas/próximas. O `pg_net` mantém a requisição na fila até enviá-la; mantenha o acesso ao banco restrito e use um `CRON_SECRET` exclusivo e forte.
+- **Ativação no iPhone** — instale o app pelo Safari com **Compartilhar → Adicionar à Tela de Início**, abra pelo ícone instalado e permita notificações em **Configurações** do app. Web Push em apps adicionados à Tela de Início requer iOS 16.4 ou posterior e permissão explícita.
+- **Casa inteligente via webhook externo** — só se outro sistema enviar eventos reais. Configure `SUPABASE_SERVICE_ROLE_KEY` e `WEBHOOK_SECRET`. A chave `service_role` é secreta: nunca use em `NEXT_PUBLIC_*`, no navegador ou em repositório. Os botões de simulação não precisam dessas variáveis.
 - **Hospedagem/domínio** — não é necessário para usar localmente. Para instalar no iPhone como PWA e acessar fora do computador, publique em uma hospedagem HTTPS (por exemplo, [Vercel](https://vercel.com/)); domínio próprio é opcional. Cadastre as mesmas variáveis de ambiente na hospedagem. No iPhone, abra o endereço HTTPS no Safari e escolha **Compartilhar → Adicionar à Tela de Início**.
 
 ## Variáveis de ambiente
@@ -88,7 +97,11 @@ Se já executou uma versão anterior do schema, execute o novo [`supabase/schema
 | `TUYA_ACCESS_ID` | Opcional | Access ID do projeto Tuya Cloud |
 | `TUYA_ACCESS_SECRET` | Opcional | Access Secret; somente no servidor |
 | `TUYA_USER_ID` | Opcional | UID da conta Smart Life vinculada |
-| `SUPABASE_SERVICE_ROLE_KEY` | Opcional | Somente para webhook externo no servidor |
+| `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | Para push | Chave pública VAPID; usada pelo navegador |
+| `VAPID_PRIVATE_KEY` | Para push | Chave privada VAPID; somente no servidor |
+| `VAPID_SUBJECT` | Para push | Contato VAPID, por exemplo `mailto:...` |
+| `CRON_SECRET` | Para tarefas em segundo plano | Segredo aleatório exclusivo para a rota de cron |
+| `SUPABASE_SERVICE_ROLE_KEY` | Para cron ou webhook | Chave `service_role`; somente no servidor |
 | `WEBHOOK_SECRET` | Opcional | Autenticação do webhook externo |
 
 Nunca compartilhe nem publique `.env.local`. A chave pública do Supabase não substitui as políticas RLS; a chave `service_role` deve permanecer estritamente no servidor.

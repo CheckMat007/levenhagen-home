@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
+  BellRing,
   BrainCircuit,
   CalendarDays,
   Check,
@@ -11,11 +12,16 @@ import {
   CircleDollarSign,
   Clock3,
   House,
+  Lightbulb,
   LoaderCircle,
   LogOut,
   Minus,
+  Pencil,
   Plus,
+  Power,
   Refrigerator,
+  RefreshCw,
+  Settings,
   ShoppingCart,
   Sparkles,
   Wallet,
@@ -24,6 +30,7 @@ import {
 } from "lucide-react";
 import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { getSmartSwitches } from "@/lib/smart-device-status";
 
 type Tab = "home" | "finance" | "pantry" | "maintenance" | "smart";
 type InventoryItem = {
@@ -43,7 +50,9 @@ type Bill = {
   due_date: string;
   paid: boolean;
   category: string;
+  profile_id: string | null;
 };
+type FamilyProfile = { id: string; name: string };
 type Transaction = {
   id: string;
   title: string;
@@ -51,6 +60,7 @@ type Transaction = {
   type: "income" | "expense";
   category: string;
   date: string;
+  profile_id: string | null;
 };
 type Maintenance = {
   id: string;
@@ -78,7 +88,7 @@ type SmartDevice = {
   state: { code?: string; value?: unknown }[];
   last_synced_at: string | null;
 };
-type Modal = "transaction" | "bill" | "inventory" | "maintenance" | null;
+type Modal = "transaction" | "bill" | "inventory" | "maintenance" | "profile" | "settings" | null;
 
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const dateLabel = (date: string) => new Date(`${date.slice(0, 10)}T12:00:00`).toLocaleDateString("pt-BR", { day: "numeric", month: "short" });
@@ -103,6 +113,8 @@ export default function HomePage() {
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [bills, setBills] = useState<Bill[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [profiles, setProfiles] = useState<FamilyProfile[]>([]);
+  const [financeProfileFilter, setFinanceProfileFilter] = useState("family");
   const [maintenances, setMaintenances] = useState<Maintenance[]>([]);
   const [events, setEvents] = useState<SmartEvent[]>([]);
   const [smartDevices, setSmartDevices] = useState<SmartDevice[]>([]);
@@ -110,9 +122,14 @@ export default function HomePage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<Modal>(null);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [question, setQuestion] = useState("");
+  const [pushSupported, setPushSupported] = useState(false);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushPermission, setPushPermission] = useState<NotificationPermission>("default");
 
   useEffect(() => {
     try {
@@ -121,6 +138,22 @@ export default function HomePage() {
       setSetupError(caught instanceof Error ? caught.message : "Configure o Supabase para continuar.");
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return;
+    setPushSupported(true);
+    setPushPermission(Notification.permission);
+    let active = true;
+    void navigator.serviceWorker.register("/sw.js")
+      .then((registration) => registration.pushManager.getSubscription())
+      .then((subscription) => {
+        if (active) setPushSubscribed(Boolean(subscription));
+      })
+      .catch(() => {
+        if (active) setPushSupported(false);
+      });
+    return () => { active = false; };
   }, []);
 
   const refresh = useCallback(async () => {
@@ -147,6 +180,7 @@ export default function HomePage() {
         { data: inventoryData, error: inventoryError },
         { data: billsData, error: billsError },
         { data: transactionsData, error: transactionsError },
+        { data: profilesData, error: profilesError },
         { data: maintenanceData, error: maintenanceError },
         { data: eventsData, error: eventsError },
         { data: devicesData, error: devicesError },
@@ -156,6 +190,7 @@ export default function HomePage() {
         supabase.from("inventory_items").select("*").eq("household_id", id).order("name"),
         supabase.from("bills").select("*").eq("household_id", id).order("due_date"),
         supabase.from("transactions").select("*").eq("household_id", id).order("date", { ascending: false }).limit(100),
+        supabase.from("family_profiles").select("id,name").eq("household_id", id).order("created_at"),
         supabase.from("maintenances").select("*").eq("household_id", id).order("next_due_date"),
         supabase.from("smart_events").select("*").eq("household_id", id).order("created_at", { ascending: false }).limit(30),
         supabase.from("smart_devices").select("*").eq("household_id", id).order("name"),
@@ -165,14 +200,28 @@ export default function HomePage() {
       if (inventoryError) throw inventoryError;
       if (billsError) throw billsError;
       if (transactionsError) throw transactionsError;
+      if (profilesError) throw profilesError;
       if (maintenanceError) throw maintenanceError;
       if (eventsError) throw eventsError;
       if (devicesError) throw devicesError;
       if (insightsError) throw insightsError;
+      let resolvedProfiles = (profilesData ?? []) as FamilyProfile[];
+      if (resolvedProfiles.length === 0) {
+        const { error: seedError } = await supabase.from("family_profiles").upsert(
+          [{ household_id: id, name: "Eu" }, { household_id: id, name: "Esposa" }],
+          { onConflict: "household_id,name", ignoreDuplicates: true },
+        );
+        if (seedError) throw seedError;
+        const { data: seededProfiles, error: seededProfilesError } = await supabase
+          .from("family_profiles").select("id,name").eq("household_id", id).order("created_at");
+        if (seededProfilesError) throw seededProfilesError;
+        resolvedProfiles = (seededProfiles ?? []) as FamilyProfile[];
+      }
       setHouseholdName(household.name);
       setInventory((inventoryData ?? []) as InventoryItem[]);
       setBills((billsData ?? []) as Bill[]);
       setTransactions((transactionsData ?? []) as Transaction[]);
+      setProfiles(resolvedProfiles);
       setMaintenances((maintenanceData ?? []) as Maintenance[]);
       setEvents((eventsData ?? []) as SmartEvent[]);
       setSmartDevices((devicesData ?? []) as SmartDevice[]);
@@ -195,6 +244,7 @@ export default function HomePage() {
       .on("postgres_changes", { event: "*", schema: "public", table: "bills", filter: `household_id=eq.${householdId}` }, () => void refresh())
       .on("postgres_changes", { event: "*", schema: "public", table: "maintenances", filter: `household_id=eq.${householdId}` }, () => void refresh())
       .on("postgres_changes", { event: "*", schema: "public", table: "smart_devices", filter: `household_id=eq.${householdId}` }, () => void refresh())
+      .on("postgres_changes", { event: "*", schema: "public", table: "family_profiles", filter: `household_id=eq.${householdId}` }, () => void refresh())
       .subscribe();
     return () => { void supabase.removeChannel(channel); };
   }, [supabase, householdId, refresh]);
@@ -207,9 +257,30 @@ export default function HomePage() {
     return { income, expenses, balance: income - expenses };
   }, [transactions]);
 
+  const financeTransactions = financeProfileFilter === "family"
+    ? transactions
+    : transactions.filter((item) => item.profile_id === financeProfileFilter);
+  const financeBills = financeProfileFilter === "family"
+    ? bills
+    : bills.filter((item) => item.profile_id === financeProfileFilter);
+  const financeTotals = useMemo(() => {
+    const month = new Date().toISOString().slice(0, 7);
+    const entries = financeTransactions.filter((item) => item.date.startsWith(month));
+    const income = entries.filter((item) => item.type === "income").reduce((sum, item) => sum + Number(item.amount), 0);
+    const expenses = entries.filter((item) => item.type === "expense").reduce((sum, item) => sum + Number(item.amount), 0);
+    return { income, expenses, balance: income - expenses };
+  }, [financeTransactions]);
+  const financeProfileName = financeProfileFilter === "family"
+    ? "Família"
+    : profiles.find((profile) => profile.id === financeProfileFilter)?.name ?? "Perfil";
+
   const lowStock = inventory.filter((item) => Number(item.quantity) <= Number(item.min_quantity));
   const pendingBills = bills.filter((bill) => !bill.paid);
-  const currentMonthName = new Date().toLocaleDateString("pt-BR", { month: "long" });
+  const devicesWithSwitches = smartDevices
+    .map((device) => ({ device, switches: getSmartSwitches(device.state ?? []) }))
+    .filter(({ switches }) => switches.length > 0);
+  const devicesWithoutSwitches = smartDevices
+    .filter((device) => getSmartSwitches(device.state ?? []).length === 0);
 
   function showNotice(text: string) {
     setNotice(text);
@@ -236,8 +307,26 @@ export default function HomePage() {
     const form = new FormData(event.currentTarget);
     const title = String(form.get("title") ?? "").trim();
     const amount = Number(form.get("amount"));
+    const rawProfileId = String(form.get("profile_id") ?? "family");
+    const profileId = rawProfileId === "family" ? null : rawProfileId;
     await runAction(async () => {
-      if (modal === "transaction") {
+      if (modal === "profile") {
+        const name = String(form.get("name") ?? "").trim();
+        if (editingProfileId) {
+          const { error: updateError } = await supabase.from("family_profiles")
+            .update({ name })
+            .eq("id", editingProfileId)
+            .eq("household_id", householdId);
+          if (updateError) throw updateError;
+        } else {
+          const { error: insertError } = await supabase.from("family_profiles").insert({
+            household_id: householdId,
+            name,
+          });
+          if (insertError) throw insertError;
+        }
+        setEditingProfileId(null);
+      } else if (modal === "transaction") {
         const type = String(form.get("type"));
         const { error: insertError } = await supabase.from("transactions").insert({
           household_id: householdId,
@@ -246,6 +335,7 @@ export default function HomePage() {
           type,
           category: String(form.get("category") ?? "Outros"),
           date: String(form.get("date") || new Date().toISOString().slice(0, 10)),
+          profile_id: profileId,
         });
         if (insertError) throw insertError;
       } else if (modal === "bill") {
@@ -256,6 +346,7 @@ export default function HomePage() {
           category: String(form.get("category") ?? "Outros"),
           due_date: String(form.get("due_date")),
           recurring: form.get("recurring") === "on",
+          profile_id: profileId,
         });
         if (insertError) throw insertError;
       } else if (modal === "inventory") {
@@ -407,21 +498,87 @@ export default function HomePage() {
     window.location.replace("/login");
   }
 
+  async function enablePushNotifications() {
+    setError("");
+    setPushBusy(true);
+    try {
+      const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+      if (!publicKey) throw new Error("Configure NEXT_PUBLIC_VAPID_PUBLIC_KEY antes de ativar notificações.");
+      const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+      const isStandalone = window.matchMedia("(display-mode: standalone)").matches ||
+        (navigator as Navigator & { standalone?: boolean }).standalone === true;
+      if (isIos && !isStandalone) {
+        throw new Error("No iPhone, primeiro adicione o LarEmDia à Tela de Início e abra pelo ícone instalado.");
+      }
+      const permission = await Notification.requestPermission();
+      setPushPermission(permission);
+      if (permission !== "granted") throw new Error("Permita notificações do LarEmDia nas configurações do iPhone.");
+
+      const registration = await navigator.serviceWorker.ready;
+      const existing = await registration.pushManager.getSubscription();
+      const subscription = existing ?? await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: decodeVapidKey(publicKey),
+      });
+      const response = await fetch("/api/push/subscriptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(subscription.toJSON()),
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Não foi possível registrar este iPhone para notificações.");
+      setPushSubscribed(true);
+      showNotice("Notificações do LarEmDia ativadas neste aparelho.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não foi possível ativar notificações.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function disablePushNotifications() {
+    setError("");
+    setPushBusy(true);
+    try {
+      const registration = await navigator.serviceWorker.getRegistration("/");
+      const subscription = await registration?.pushManager.getSubscription();
+      if (!subscription) {
+        setPushSubscribed(false);
+        return;
+      }
+      const response = await fetch("/api/push/subscriptions", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: subscription.endpoint }),
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Não foi possível desativar notificações.");
+      await subscription.unsubscribe();
+      setPushSubscribed(false);
+      showNotice("Notificações desativadas neste aparelho.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não foi possível desativar notificações.");
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
   if (setupError) {
     return <main className="grid min-h-[100svh] place-items-center px-6"><div className="max-w-md rounded-2xl bg-white p-6 text-center shadow-card"><h1 className="text-xl font-bold">Configure o LarEmDia</h1><p className="mt-2 text-sm text-gray-600">{setupError}</p><p className="mt-3 text-xs text-gray-500">Copie .env.example para .env.local e informe as chaves do projeto Supabase.</p></div></main>;
   }
 
   return (
-    <div className="min-h-[100svh]">
-      <header className="mx-auto flex max-w-3xl items-center justify-between px-5 pb-3 pt-[calc(env(safe-area-inset-top)+14px)]">
-        <div>
-          <p className="text-xs font-medium capitalize text-gray-500">{currentMonthName} · visão da família</p>
-          <h1 className="mt-0.5 text-2xl font-bold tracking-tight">Olá, {householdName} 👋</h1>
+    <div className="min-h-[100svh] bg-[#E5E5EA]">
+      <div className="mx-auto min-h-[100svh] max-w-md bg-ios-background shadow-card">
+      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-[#E5E5EA]/80 bg-white/90 px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] backdrop-blur-xl">
+        <div className="flex items-center gap-2.5">
+          <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-blue-500 via-indigo-500 to-purple-600 text-white shadow-sm"><House size={19} /></div>
+          <div><h1 className="text-[17px] font-bold leading-tight tracking-tight">LarEmDia</h1><p className="text-[11px] font-medium leading-tight text-gray-500">Sistema da casa · {householdName}</p></div>
         </div>
-        <button onClick={signOut} aria-label={`Sair de ${userEmail}`} className="grid h-10 w-10 place-items-center rounded-full bg-white text-gray-500 shadow-sm"><LogOut size={18} /></button>
+        <button onClick={() => setModal("settings")} aria-label={`Configurações e sair de ${userEmail}`} className="grid h-10 w-10 place-items-center rounded-full text-gray-600 transition hover:bg-gray-100"><Settings size={19} /></button>
       </header>
 
-      <main className="mx-auto max-w-3xl space-y-4 px-4 pb-28 pt-2 sm:px-5">
+      <main className="mx-auto max-w-md space-y-5 px-4 pb-28 pt-4">
         {error && <div role="alert" className="flex items-start gap-2 rounded-2xl bg-red-50 px-4 py-3 text-sm text-ios-red"><AlertTriangle size={18} className="mt-0.5 shrink-0" /><span>{error}</span><button className="ml-auto font-semibold" onClick={() => setError("")}>OK</button></div>}
         {notice && <div role="status" className="rounded-2xl bg-green-50 px-4 py-3 text-sm font-medium text-green-700">{notice}</div>}
         {loading && !inventory.length && !transactions.length && <div className="flex items-center justify-center gap-2 py-12 text-sm text-gray-500"><LoaderCircle className="animate-spin" size={18} /> Carregando sua casa…</div>}
@@ -451,15 +608,25 @@ export default function HomePage() {
 
         {tab === "finance" && (
           <>
+            <Card title="Visão financeira" action={<div className="flex items-center gap-1">
+              {financeProfileFilter !== "family" && <button onClick={() => { setEditingProfileId(financeProfileFilter); setModal("profile"); }} aria-label="Renomear perfil selecionado" className="grid h-9 w-9 place-items-center rounded-full bg-gray-100 text-gray-600"><Pencil size={16} /></button>}
+              <button onClick={() => { setEditingProfileId(null); setModal("profile"); }} aria-label="Adicionar perfil familiar" className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue"><Plus size={19} /></button>
+            </div>}>
+              <select value={financeProfileFilter} onChange={(event) => setFinanceProfileFilter(event.target.value)} className={`${inputClass} text-sm`}>
+                <option value="family">Família · todos os perfis</option>
+                {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+              </select>
+              <p className="mt-2 text-xs text-gray-500">A visão Família soma os lançamentos dos perfis e os compartilhados.</p>
+            </Card>
             <section className="grid grid-cols-3 gap-2">
-              <SummaryCard label="Entradas" amount={totals.income} color="text-ios-green" />
-              <SummaryCard label="Saídas" amount={totals.expenses} color="text-ios-red" />
-              <SummaryCard label="Saldo" amount={totals.balance} color="text-ios-blue" />
+              <SummaryCard label="Entradas" amount={financeTotals.income} color="text-ios-green" />
+              <SummaryCard label="Saídas" amount={financeTotals.expenses} color="text-ios-red" />
+              <SummaryCard label={`Saldo · ${financeProfileName}`} amount={financeTotals.balance} color="text-ios-blue" />
             </section>
             <Segmented value={financeView} onChange={setFinanceView} options={[["bills", "Contas a pagar"], ["statement", "Extrato"]]} />
-            <Card title={financeView === "bills" ? "Contas da família" : "Movimentações"} action={<button onClick={() => setModal(financeView === "bills" ? "bill" : "transaction")} className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue"><Plus size={19} /></button>}>
-              {financeView === "bills" ? (bills.length ? bills.map((bill) => <BillRow key={bill.id} bill={bill} onPay={() => void payBill(bill)} busy={busy} />) : <EmptyState text="Nenhuma conta cadastrada." />) :
-                (transactions.length ? transactions.map((item) => <div key={item.id} className="flex items-center justify-between border-t border-gray-100 py-3 first:border-0"><div><p className="font-medium">{item.title}</p><p className="text-xs text-gray-500">{item.category} · {dateLabel(item.date)}</p></div><p className={`font-semibold ${item.type === "income" ? "text-ios-green" : "text-gray-900"}`}>{item.type === "income" ? "+" : "−"}{money.format(item.amount)}</p></div>) : <EmptyState text="Seu extrato ainda está vazio." />)}
+            <Card title={financeView === "bills" ? `Contas · ${financeProfileName}` : `Movimentações · ${financeProfileName}`} action={<button onClick={() => setModal(financeView === "bills" ? "bill" : "transaction")} className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue"><Plus size={19} /></button>}>
+              {financeView === "bills" ? (financeBills.length ? financeBills.map((bill) => <BillRow key={bill.id} bill={bill} profileName={profileLabel(bill.profile_id, profiles)} onPay={() => void payBill(bill)} busy={busy} />) : <EmptyState text="Nenhuma conta cadastrada nesta visão." />) :
+                (financeTransactions.length ? financeTransactions.map((item) => <div key={item.id} className="flex items-center justify-between border-t border-gray-100 py-3 first:border-0"><div className="min-w-0"><p className="truncate font-medium">{item.title}</p><p className="text-xs text-gray-500">{item.category} · {dateLabel(item.date)} · {profileLabel(item.profile_id, profiles)}</p></div><p className={`shrink-0 font-semibold ${item.type === "income" ? "text-ios-green" : "text-gray-900"}`}>{item.type === "income" ? "+" : "−"}{money.format(item.amount)}</p></div>) : <EmptyState text="Seu extrato ainda está vazio." />)}
             </Card>
             {financeView === "bills" && <button onClick={() => setModal("transaction")} className="w-full rounded-2xl bg-white py-3.5 text-sm font-semibold text-ios-blue shadow-card">Adicionar receita ou despesa</button>}
           </>
@@ -524,21 +691,36 @@ export default function HomePage() {
                 <button onClick={() => { const name = window.prompt("Qual item adicionar à lista?"); if (name?.trim()) void simulate("alexa_add_item", { name: name.trim() }); }} disabled={busy} className="flex items-center justify-between rounded-xl bg-gray-50 px-3.5 py-3 text-left text-sm font-medium disabled:opacity-50">Testar comando Alexa: adicionar item <ChevronRight size={17} className="text-gray-400" /></button>
               </div>
             </Card>
-            <Card title="Dispositivos Smart Life">
-              <p className="mb-3 text-sm text-gray-500">Sincronização de leitura. Esta etapa exibe aparelhos e status, sem enviar comandos para eles.</p>
-              <button onClick={() => void syncSmartDevices()} disabled={busy} className="mb-3 w-full rounded-xl bg-blue-50 py-2.5 text-sm font-semibold text-ios-blue disabled:opacity-50">
-                Sincronizar agora
-              </button>
-              {smartDevices.length ? smartDevices.map((device) => <div key={device.id} className="flex items-center justify-between gap-3 border-t border-gray-100 py-3 first:border-0">
-                <div className="min-w-0"><p className="truncate text-sm font-semibold">{device.name}</p><p className="text-xs text-gray-500">{device.provider === "tuya" ? "Smart Life" : device.provider}{device.device_category ? ` · ${device.device_category}` : ""}</p>
-                  {device.state?.length > 0 && <p className="mt-1 truncate text-xs text-gray-600">{device.state.map((status) => {
-                    if (typeof status.value === "boolean" && /^switch(_\d+)?$/.test(status.code ?? "")) return status.value ? "Ligado" : "Desligado";
-                    return `${status.code ?? "Status"}: ${String(status.value)}`;
-                  }).join(" · ")}</p>}
-                </div>
-                <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${device.online ? "bg-green-50 text-ios-green" : device.online === false ? "bg-gray-100 text-gray-500" : "bg-orange-50 text-ios-orange"}`}>{device.online ? "Online" : device.online === false ? "Offline" : "Status indisponível"}</span>
-              </div>) : <EmptyState text="Ainda não há dispositivos sincronizados." />}
-              {smartDevices.some((device) => device.last_synced_at) && <p className="mt-2 text-xs text-gray-400">Última atualização: {dateTimeLabel(smartDevices.reduce((latest, device) => device.last_synced_at && device.last_synced_at > latest ? device.last_synced_at : latest, ""))}</p>}
+            <Card title="Interruptores e iluminação" action={<button onClick={() => void syncSmartDevices()} disabled={busy} aria-label="Atualizar aparelhos Smart Life" className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue disabled:opacity-50"><RefreshCw size={17} className={busy ? "animate-spin" : ""} /></button>}>
+              <p className="mb-3 text-xs text-gray-500">Estado da nuvem Smart Life · atualização automática a cada 15 minutos após configurar o agendamento do Supabase.</p>
+              {devicesWithSwitches.length ? <div className="space-y-3">
+                {devicesWithSwitches.map(({ device, switches }) => <article key={device.id} className="rounded-2xl border border-slate-200/70 bg-white p-3.5 shadow-sm">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${switches.some((item) => item.isOn) ? "bg-amber-100 text-amber-600" : "bg-slate-100 text-slate-500"}`}><Lightbulb size={20} /></div>
+                      <div className="min-w-0"><p className="truncate text-sm font-bold">{device.name}</p><p className="text-[11px] text-gray-500">{device.online ? "Conectado" : device.online === false ? "Offline · mostrando último estado" : "Conexão desconhecida"}</p></div>
+                    </div>
+                    <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${device.online ? "bg-green-50 text-ios-green" : device.online === false ? "bg-gray-100 text-gray-500" : "bg-orange-50 text-ios-orange"}`}>{device.online ? "Online" : device.online === false ? "Offline" : "—"}</span>
+                  </div>
+                  <div className={`mt-3 grid gap-2 ${switches.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
+                    {switches.map((item) => <div key={item.code} role="img" aria-label={`${item.label}: ${item.isOn ? "Ligado" : "Desligado"}`} className="flex min-w-0 items-center gap-2 rounded-xl bg-slate-50 px-2.5 py-2">
+                      <div className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${item.isOn ? "bg-amber-100 text-amber-600" : "bg-white text-slate-400"}`}><Power size={16} /></div>
+                      <div className="min-w-0 flex-1"><p className="truncate text-[11px] font-semibold text-slate-700">{item.label}</p><p className={`text-xs font-bold ${item.isOn ? "text-ios-green" : "text-slate-500"}`}>{item.isOn ? "Ligado" : "Desligado"}</p></div>
+                      <span className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${item.isOn ? "bg-ios-green" : "bg-slate-300"}`}><span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${item.isOn ? "translate-x-[22px]" : "translate-x-0.5"}`} /></span>
+                    </div>)}
+                  </div>
+                  {device.last_synced_at && <p className="mt-2 text-right text-[10px] text-gray-400">Atualizado {dateTimeLabel(device.last_synced_at)}</p>}
+                </article>)}
+              </div> : <EmptyState text="Nenhum status de interruptor disponível ainda." />}
+              {!smartDevices.length && <button onClick={() => void syncSmartDevices()} disabled={busy} className="mt-3 w-full rounded-xl bg-blue-50 py-2.5 text-sm font-semibold text-ios-blue disabled:opacity-50">Conectar e atualizar dispositivos</button>}
+              {!!devicesWithoutSwitches.length && <div className="mt-4 border-t border-gray-100 pt-3">
+                <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-gray-500">Outros dispositivos</h3>
+                {devicesWithoutSwitches.map((device) => <div key={device.id} className="flex items-center justify-between border-t border-gray-100 py-2.5 first:border-0">
+                  <div className="flex min-w-0 items-center gap-2"><Power size={16} className="shrink-0 text-gray-400" /><div className="min-w-0"><p className="truncate text-sm font-semibold">{device.name}</p><p className="text-[10px] text-gray-500">{device.provider === "tuya" ? "Smart Life" : device.provider}</p></div></div>
+                  <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${device.online ? "bg-green-50 text-ios-green" : "bg-gray-100 text-gray-500"}`}>{device.online ? "Online" : device.online === false ? "Offline" : "Sem status"}</span>
+                </div>)}
+              </div>}
+              {smartDevices.length > 0 && <button onClick={() => void syncSmartDevices()} disabled={busy} className="mt-3 w-full rounded-xl bg-blue-50 py-2.5 text-sm font-semibold text-ios-blue disabled:opacity-50">Atualizar agora</button>}
             </Card>
             <Card title="Eventos recentes">
               {events.length ? events.map((item) => <div key={item.id} className="flex items-start gap-3 border-t border-gray-100 py-3 first:border-0"><div className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full bg-blue-50 text-ios-blue"><Wifi size={15} /></div><div className="min-w-0 flex-1"><p className="break-words text-sm font-medium">{eventLabel(item.event_type)}</p><p className="mt-0.5 text-xs text-gray-500">{item.source} · {dateTimeLabel(item.created_at)}</p></div></div>) : <EmptyState text="Ainda não recebemos eventos." />}
@@ -547,16 +729,29 @@ export default function HomePage() {
         )}
       </main>
 
-      <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-black/5 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl">
-        <div className="mx-auto grid max-w-3xl grid-cols-5 px-1 pt-2">
+      <nav className="fixed inset-x-0 bottom-0 z-20 mx-auto w-full max-w-md border-t border-black/5 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl">
+        <div className="mx-auto grid max-w-md grid-cols-5 px-1 pt-2">
           {navItems.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => setTab(id)} className={`flex min-h-14 flex-col items-center justify-center gap-1 text-[10px] font-medium ${tab === id ? "text-ios-blue" : "text-gray-500"}`}><Icon size={21} strokeWidth={tab === id ? 2.5 : 1.8} /><span>{label}</span></button>)}
         </div>
       </nav>
 
-      {modal && <ModalShell title={modalTitle(modal)} onClose={() => setModal(null)}>
-        <form onSubmit={submitForm} className="space-y-3">
-          <Field label={modal === "inventory" ? "Nome do item" : "Título"}><input name="title" required maxLength={120} className={inputClass} placeholder={modal === "inventory" ? "Ex.: Arroz" : "Ex.: Conta de energia"} /></Field>
+      {modal && <ModalShell title={modal === "profile" && editingProfileId ? "Renomear perfil" : modalTitle(modal)} onClose={() => { setEditingProfileId(null); setModal(null); }}>
+        {modal === "settings" ? <div className="space-y-4">
+          <section className="rounded-2xl bg-slate-50 p-4">
+            <div className="flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-blue-50 text-ios-blue"><BellRing size={19} /></div><div><h3 className="font-semibold">Notificações do iPhone</h3><p className="text-xs text-gray-500">{pushSubscribed ? "Ativas neste aparelho" : "Contas, estoque baixo e manutenções"}</p></div></div>
+            <p className="mt-3 text-xs leading-relaxed text-gray-600">Para receber avisos mesmo com o LarEmDia fechado, abra este site no Safari e escolha Compartilhar → Adicionar à Tela de Início. O push exige iOS 16.4 ou posterior e permissão do sistema.</p>
+            {!pushSupported ? <p className="mt-3 text-xs font-medium text-ios-orange">Este navegador não oferece suporte a notificações push.</p> : pushSubscribed
+              ? <button onClick={() => void disablePushNotifications()} disabled={pushBusy} className="mt-3 w-full rounded-xl bg-white py-2.5 text-sm font-semibold text-gray-700 disabled:opacity-50">Desativar neste aparelho</button>
+              : <button onClick={() => void enablePushNotifications()} disabled={pushBusy || pushPermission === "denied"} className="mt-3 w-full rounded-xl bg-ios-blue py-2.5 text-sm font-semibold text-white disabled:opacity-50">{pushBusy ? "Ativando…" : "Ativar notificações"}</button>}
+            {pushPermission === "denied" && <p className="mt-2 text-xs text-ios-red">A permissão foi negada. Altere-a nas configurações do Safari/iPhone.</p>}
+          </section>
+          <button onClick={() => void signOut()} className="flex w-full items-center justify-center gap-2 rounded-xl bg-gray-100 py-3 text-sm font-semibold text-gray-700"><LogOut size={17} /> Sair da conta</button>
+        </div> : <form onSubmit={submitForm} className="space-y-3">
+          {modal === "profile"
+            ? <Field label="Nome do perfil"><input name="name" required maxLength={50} defaultValue={editingProfileId ? profiles.find((profile) => profile.id === editingProfileId)?.name : ""} className={inputClass} placeholder="Ex.: Alex" /></Field>
+            : <Field label={modal === "inventory" ? "Nome do item" : "Título"}><input name="title" required maxLength={120} className={inputClass} placeholder={modal === "inventory" ? "Ex.: Arroz" : "Ex.: Conta de energia"} /></Field>}
           {(modal === "transaction" || modal === "bill") && <Field label="Valor (R$)"><input name="amount" type="number" step="0.01" min="0" required className={inputClass} placeholder="0,00" /></Field>}
+          {(modal === "transaction" || modal === "bill") && <Field label="Pertence a"><select name="profile_id" defaultValue={financeProfileFilter} className={inputClass}><option value="family">Família · compartilhado</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}</select></Field>}
           {(modal === "transaction" || modal === "bill" || modal === "inventory") && <Field label="Categoria"><input name="category" className={inputClass} placeholder={modal === "inventory" ? "Alimentos" : "Outros"} /></Field>}
           {modal === "transaction" && <>
             <Field label="Tipo"><select name="type" className={inputClass}><option value="expense">Despesa</option><option value="income">Receita</option></select></Field>
@@ -578,7 +773,9 @@ export default function HomePage() {
           </>}
           <button disabled={busy} className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-ios-blue py-3 font-semibold text-white disabled:opacity-50">{busy && <LoaderCircle size={17} className="animate-spin" />} Salvar</button>
         </form>
+        }
       </ModalShell>}
+      </div>
     </div>
   );
 }
@@ -595,10 +792,10 @@ function SummaryCard({ label, amount, color }: { label: string; amount: number; 
   return <div className="min-w-0 rounded-2xl bg-white p-3 shadow-card"><p className="text-xs text-gray-500">{label}</p><p className={`mt-1 truncate text-sm font-bold ${color}`}>{money.format(amount)}</p></div>;
 }
 
-function BillRow({ bill, onPay, busy }: { bill: Bill; onPay: () => void; busy: boolean }) {
+function BillRow({ bill, onPay, busy, profileName }: { bill: Bill; onPay: () => void; busy: boolean; profileName?: string }) {
   return <div className="flex items-center gap-3 border-t border-gray-100 py-3 first:border-0">
     <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${bill.paid ? "bg-green-50 text-ios-green" : "bg-orange-50 text-ios-orange"}`}>{bill.paid ? <Check size={18} /> : <CircleDollarSign size={18} />}</div>
-    <div className="min-w-0 flex-1"><p className="truncate font-medium">{bill.title}</p><p className="text-xs text-gray-500">{bill.category} · vence {dateLabel(bill.due_date)}</p></div>
+    <div className="min-w-0 flex-1"><p className="truncate font-medium">{bill.title}</p><p className="text-xs text-gray-500">{bill.category} · vence {dateLabel(bill.due_date)}{profileName ? ` · ${profileName}` : ""}</p></div>
     <div className="text-right"><p className="text-sm font-semibold">{money.format(bill.amount)}</p>{bill.paid ? <p className="text-[11px] text-ios-green">Paga</p> : <button disabled={busy} onClick={onPay} className="mt-1 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-ios-blue disabled:opacity-50">Pagar</button>}</div>
   </div>;
 }
@@ -633,7 +830,24 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 const inputClass = "w-full rounded-xl border border-gray-200 bg-white px-3.5 py-3 outline-none focus:border-ios-blue focus:ring-2 focus:ring-blue-100";
 
 function modalTitle(modal: Exclude<Modal, null>) {
-  return { transaction: "Nova movimentação", bill: "Nova conta", inventory: "Adicionar à despensa", maintenance: "Nova manutenção" }[modal];
+  return {
+    transaction: "Nova movimentação",
+    bill: "Nova conta",
+    inventory: "Adicionar à despensa",
+    maintenance: "Nova manutenção",
+    profile: "Novo perfil familiar",
+    settings: "Configurações",
+  }[modal];
+}
+
+function profileLabel(profileId: string | null, profiles: FamilyProfile[]) {
+  return profileId ? profiles.find((profile) => profile.id === profileId)?.name ?? "Perfil" : "Família";
+}
+
+function decodeVapidKey(value: string) {
+  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+  return Uint8Array.from(window.atob(padded), (character) => character.charCodeAt(0));
 }
 
 function eventLabel(eventType: string) {

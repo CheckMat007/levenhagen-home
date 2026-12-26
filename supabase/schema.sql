@@ -21,6 +21,14 @@ create table if not exists public.household_members (
 create index if not exists household_members_user_id_idx on public.household_members(user_id);
 create unique index if not exists households_created_by_unique_idx on public.households(created_by);
 
+create table if not exists public.family_profiles (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  name text not null check (length(trim(name)) between 1 and 50),
+  created_at timestamptz not null default now(),
+  unique (household_id, name)
+);
+
 create or replace function public.is_household_member(target_household_id uuid)
 returns boolean
 language sql
@@ -47,8 +55,12 @@ create table if not exists public.transactions (
   type text not null check (type in ('income', 'expense')),
   category text not null default 'Outros',
   date date not null default current_date,
+  profile_id uuid references public.family_profiles(id) on delete set null,
   created_at timestamptz not null default now()
 );
+
+alter table public.transactions
+  add column if not exists profile_id uuid references public.family_profiles(id) on delete set null;
 
 create table if not exists public.bills (
   id uuid primary key default gen_random_uuid(),
@@ -59,8 +71,12 @@ create table if not exists public.bills (
   paid boolean not null default false,
   category text not null default 'Outros',
   recurring boolean not null default false,
+  profile_id uuid references public.family_profiles(id) on delete set null,
   created_at timestamptz not null default now()
 );
+
+alter table public.bills
+  add column if not exists profile_id uuid references public.family_profiles(id) on delete set null;
 
 create table if not exists public.inventory_items (
   id uuid primary key default gen_random_uuid(),
@@ -72,9 +88,16 @@ create table if not exists public.inventory_items (
   unit text not null default 'un',
   avg_days_per_unit numeric(10, 2),
   last_bought_price numeric(12, 2),
+  low_stock_notified boolean not null default false,
+  low_stock_episode integer not null default 0,
   updated_at timestamptz not null default now(),
   unique (id, household_id)
 );
+
+alter table public.inventory_items
+  add column if not exists low_stock_notified boolean not null default false;
+alter table public.inventory_items
+  add column if not exists low_stock_episode integer not null default 0;
 
 create table if not exists public.consumption_logs (
   id uuid primary key default gen_random_uuid(),
@@ -133,6 +156,38 @@ create table if not exists public.smart_devices (
   unique (household_id, provider, external_id)
 );
 
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  endpoint text not null,
+  p256dh text not null,
+  auth text not null,
+  user_agent text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (household_id, endpoint)
+);
+
+create table if not exists public.push_notifications (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null references public.households(id) on delete cascade,
+  event_key text not null,
+  title text not null,
+  body text not null,
+  url text not null default '/',
+  created_at timestamptz not null default now(),
+  sent_at timestamptz,
+  unique (household_id, event_key)
+);
+
+create table if not exists public.push_notification_deliveries (
+  id uuid primary key default gen_random_uuid(),
+  notification_id uuid not null references public.push_notifications(id) on delete cascade,
+  subscription_id uuid not null references public.push_subscriptions(id) on delete cascade,
+  delivered_at timestamptz not null default now(),
+  unique (notification_id, subscription_id)
+);
+
 create table if not exists public.ai_insights (
   id uuid primary key default gen_random_uuid(),
   household_id uuid not null references public.households(id) on delete cascade,
@@ -142,6 +197,7 @@ create table if not exists public.ai_insights (
 
 alter table public.households enable row level security;
 alter table public.household_members enable row level security;
+alter table public.family_profiles enable row level security;
 alter table public.transactions enable row level security;
 alter table public.bills enable row level security;
 alter table public.inventory_items enable row level security;
@@ -149,6 +205,9 @@ alter table public.consumption_logs enable row level security;
 alter table public.maintenances enable row level security;
 alter table public.smart_events enable row level security;
 alter table public.smart_devices enable row level security;
+alter table public.push_subscriptions enable row level security;
+alter table public.push_notifications enable row level security;
+alter table public.push_notification_deliveries enable row level security;
 alter table public.ai_insights enable row level security;
 
 drop policy if exists "Authenticated users can create households" on public.households;
@@ -156,6 +215,7 @@ drop policy if exists "Users can add themselves as household owner" on public.ho
 drop policy if exists "Members can read their households" on public.households;
 drop policy if exists "Owners can update their households" on public.households;
 drop policy if exists "Members can read household membership" on public.household_members;
+drop policy if exists "Household members can access family profiles" on public.family_profiles;
 drop policy if exists "Household members can access transactions" on public.transactions;
 drop policy if exists "Household members can access bills" on public.bills;
 drop policy if exists "Household members can access inventory" on public.inventory_items;
@@ -163,6 +223,7 @@ drop policy if exists "Household members can access consumption logs" on public.
 drop policy if exists "Household members can access maintenances" on public.maintenances;
 drop policy if exists "Household members can access smart events" on public.smart_events;
 drop policy if exists "Household owners can access smart devices" on public.smart_devices;
+drop policy if exists "Household members can access push subscriptions" on public.push_subscriptions;
 drop policy if exists "Household members can access AI insights" on public.ai_insights;
 
 create policy "Members can read their households"
@@ -177,14 +238,43 @@ create policy "Members can read household membership"
   on public.household_members for select to authenticated
   using (public.is_household_member(household_id));
 
+create policy "Household members can access family profiles"
+  on public.family_profiles for all to authenticated
+  using (public.is_household_member(household_id))
+  with check (public.is_household_member(household_id));
+
 create policy "Household members can access transactions"
   on public.transactions for all to authenticated
-  using (public.is_household_member(household_id))
-  with check (public.is_household_member(household_id));
+  using (
+    public.is_household_member(household_id)
+    and (profile_id is null or exists (
+      select 1 from public.family_profiles fp
+      where fp.id = profile_id and fp.household_id = transactions.household_id
+    ))
+  )
+  with check (
+    public.is_household_member(household_id)
+    and (profile_id is null or exists (
+      select 1 from public.family_profiles fp
+      where fp.id = profile_id and fp.household_id = transactions.household_id
+    ))
+  );
 create policy "Household members can access bills"
   on public.bills for all to authenticated
-  using (public.is_household_member(household_id))
-  with check (public.is_household_member(household_id));
+  using (
+    public.is_household_member(household_id)
+    and (profile_id is null or exists (
+      select 1 from public.family_profiles fp
+      where fp.id = profile_id and fp.household_id = bills.household_id
+    ))
+  )
+  with check (
+    public.is_household_member(household_id)
+    and (profile_id is null or exists (
+      select 1 from public.family_profiles fp
+      where fp.id = profile_id and fp.household_id = bills.household_id
+    ))
+  );
 create policy "Household members can access inventory"
   on public.inventory_items for all to authenticated
   using (public.is_household_member(household_id))
@@ -205,13 +295,59 @@ create policy "Household owners can access smart devices"
   on public.smart_devices for all to authenticated
   using (public.is_household_member(household_id))
   with check (public.is_household_member(household_id));
+create policy "Household members can access push subscriptions"
+  on public.push_subscriptions for all to authenticated
+  using (public.is_household_member(household_id))
+  with check (public.is_household_member(household_id));
 create policy "Household members can access AI insights"
   on public.ai_insights for all to authenticated
   using (public.is_household_member(household_id))
   with check (public.is_household_member(household_id));
 
+create or replace function public.reset_low_stock_notification()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if new.quantity > new.min_quantity then
+    new.low_stock_notified := false;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists reset_low_stock_notification_trigger on public.inventory_items;
+create trigger reset_low_stock_notification_trigger
+  before insert or update of quantity, min_quantity on public.inventory_items
+  for each row execute function public.reset_low_stock_notification();
+
 revoke all on function public.is_household_member(uuid) from public;
 grant execute on function public.is_household_member(uuid) to authenticated;
+
+create or replace function public.claim_low_stock_notification(target_item_id uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  episode integer;
+begin
+  update public.inventory_items
+  set low_stock_notified = true,
+      low_stock_episode = low_stock_episode + 1
+  where id = target_item_id
+    and quantity <= min_quantity
+    and low_stock_notified = false
+  returning low_stock_episode into episode;
+
+  return episode;
+end;
+$$;
+
+revoke all on function public.claim_low_stock_notification(uuid) from public, anon, authenticated;
+grant execute on function public.claim_low_stock_notification(uuid) to service_role;
 
 create or replace function public.complete_household_purchase(
   target_household_id uuid,
@@ -353,10 +489,11 @@ declare
   bill_amount numeric;
   bill_category text;
   bill_due_date date;
+  bill_profile_id uuid;
   is_paid boolean;
 begin
-  select b.household_id, b.title, b.amount, b.category, b.due_date, b.paid
-    into target_household_id, bill_title, bill_amount, bill_category, bill_due_date, is_paid
+  select b.household_id, b.title, b.amount, b.category, b.due_date, b.profile_id, b.paid
+    into target_household_id, bill_title, bill_amount, bill_category, bill_due_date, bill_profile_id, is_paid
   from public.bills b
   where b.id = target_bill_id
   for update;
@@ -369,8 +506,8 @@ begin
   end if;
 
   update public.bills set paid = true where id = target_bill_id;
-  insert into public.transactions (household_id, title, amount, type, category, date)
-  values (target_household_id, bill_title, bill_amount, 'expense', bill_category, current_date);
+  insert into public.transactions (household_id, title, amount, type, category, date, profile_id)
+  values (target_household_id, bill_title, bill_amount, 'expense', bill_category, current_date, bill_profile_id);
 end;
 $$;
 
@@ -390,6 +527,9 @@ begin
   end if;
   if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'smart_devices') then
     alter publication supabase_realtime add table public.smart_devices;
+  end if;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'family_profiles') then
+    alter publication supabase_realtime add table public.family_profiles;
   end if;
 end;
 $$;
