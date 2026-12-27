@@ -94,11 +94,11 @@ export async function sendHouseholdNotifications(
     .eq("paid", false)
     .eq("due_date", tomorrow);
   if (billsError) throw billsError;
-  for (const bill of bills ?? []) {
+  if (bills?.length) {
     pending.push({
-      event_key: `bill:${bill.id}:${bill.due_date}`,
-      title: "Conta vencendo amanhã",
-      body: `${bill.title} vence amanhã.`,
+      event_key: `summary:bills:${tomorrow}`,
+      title: "Contas",
+      body: "Você tem contas vencendo amanhã.",
       url: "/",
     });
   }
@@ -108,18 +108,21 @@ export async function sendHouseholdNotifications(
     .select("id,name,quantity,min_quantity")
     .eq("household_id", householdId);
   if (inventoryError) throw inventoryError;
-  for (const item of inventory ?? []) {
-    if (Number(item.quantity) > Number(item.min_quantity)) continue;
+  const lowStockItems = (inventory ?? []).filter(
+    (item) => Number(item.quantity) <= Number(item.min_quantity),
+  );
+  for (const item of lowStockItems) {
     const { data: episode, error } = await supabase.rpc("claim_low_stock_notification", {
       target_item_id: item.id,
     });
     if (error) throw error;
-    if (typeof episode !== "number") continue;
-    claimedInventoryItems.push(item.id);
+    if (typeof episode === "number") claimedInventoryItems.push(item.id);
+  }
+  if (lowStockItems.length) {
     pending.push({
-      event_key: `stock:${item.id}:${episode}`,
-      title: "Estoque baixo",
-      body: `${item.name} atingiu o mínimo cadastrado.`,
+      event_key: `summary:inventory:${today}`,
+      title: "Despensa",
+      body: "Você tem itens para repor na despensa.",
       url: "/",
     });
   }
@@ -129,25 +132,19 @@ export async function sendHouseholdNotifications(
     .select("id,title,trigger_type,current_value,target_value,unit_label,next_due_date,last_done_at,created_at")
     .eq("household_id", householdId);
   if (maintenanceError) throw maintenanceError;
-  for (const maintenance of maintenances ?? []) {
-    if (maintenance.trigger_type === "calendar" && maintenance.next_due_date && maintenance.next_due_date <= tomorrow) {
-      pending.push({
-        event_key: `maintenance:calendar:${maintenance.id}:${maintenance.next_due_date}`,
-        title: maintenance.next_due_date < today ? "Manutenção atrasada" : "Manutenção próxima",
-        body: `${maintenance.title} ${maintenance.next_due_date < today ? "está atrasada" : "vence em breve"}.`,
-        url: "/",
-      });
-    } else if (
-      maintenance.trigger_type === "usage" &&
-      Number(maintenance.current_value) >= Number(maintenance.target_value)
-    ) {
-      pending.push({
-        event_key: `maintenance:usage:${maintenance.id}:${maintenance.last_done_at ?? maintenance.created_at}`,
-        title: "Manutenção por uso necessária",
-        body: `${maintenance.title} atingiu o limite de ${maintenance.target_value} ${maintenance.unit_label}.`,
-        url: "/",
-      });
-    }
+  const hasDueMaintenance = (maintenances ?? []).some((maintenance) => (
+    (maintenance.trigger_type === "calendar" &&
+      Boolean(maintenance.next_due_date && maintenance.next_due_date <= tomorrow)) ||
+    (maintenance.trigger_type === "usage" &&
+      Number(maintenance.current_value) >= Number(maintenance.target_value))
+  ));
+  if (hasDueMaintenance) {
+    pending.push({
+      event_key: `summary:maintenance:${today}`,
+      title: "Manutenção",
+      body: "Você tem manutenções para verificar.",
+      url: "/",
+    });
   }
 
   try {
@@ -162,6 +159,14 @@ export async function sendHouseholdNotifications(
     }
     throw error;
   }
+
+  const { error: legacyNotificationsError } = await supabase
+    .from("push_notifications")
+    .update({ sent_at: new Date().toISOString() })
+    .eq("household_id", householdId)
+    .is("sent_at", null)
+    .or("event_key.like.stock:*,event_key.like.bill:*,event_key.like.maintenance:*");
+  if (legacyNotificationsError) throw legacyNotificationsError;
 
   const { data: notifications, error: notificationsError } = await supabase
     .from("push_notifications")
