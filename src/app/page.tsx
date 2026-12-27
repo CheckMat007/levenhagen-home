@@ -7,10 +7,12 @@ import {
   BellRing,
   BookOpen,
   BrainCircuit,
+  Camera,
   CalendarDays,
   Check,
   CircleDollarSign,
   Clock3,
+  ExternalLink,
   House,
   Lightbulb,
   LoaderCircle,
@@ -31,8 +33,17 @@ import {
   Wrench,
 } from "lucide-react";
 import Link from "next/link";
-import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import {
+  getSefazAmQrDetails,
+  receiptCategories,
+  receiptUnits,
+  type ReceiptCategory,
+  type ReceiptExtraction,
+  type ReceiptLineExtraction,
+  type ReceiptUnit,
+} from "@/lib/receipt-import";
 import { getInventoryForecast, getUpcomingRestockForecast } from "@/lib/inventory-forecast";
 import {
   calculateNextCalendarDueDate,
@@ -111,6 +122,18 @@ type SmartDevice = {
   state: { code?: string; value?: unknown }[];
   last_synced_at: string | null;
 };
+type ReceiptDraftLine = ReceiptLineExtraction & {
+  inventoryItemId: string | null;
+  newItemName: string;
+  stockQuantity: number;
+  stockUnit: ReceiptUnit;
+};
+type ReceiptDraft = Omit<ReceiptExtraction, "items"> & {
+  idempotencyKey: string;
+  sefazUrl: string | null;
+  qrDecodeFailed: boolean;
+  items: ReceiptDraftLine[];
+};
 type Modal = "transaction" | "bill" | "inventory" | "task" | "maintenance" | "profile" | "settings" | null;
 
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
@@ -174,6 +197,9 @@ export default function HomePage() {
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushPermission, setPushPermission] = useState<NotificationPermission>("default");
+  const [receiptDraft, setReceiptDraft] = useState<ReceiptDraft | null>(null);
+  const [receiptImportBusy, setReceiptImportBusy] = useState(false);
+  const receiptInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     try {
@@ -532,6 +558,99 @@ export default function HomePage() {
     }, "Compra registrada, estoque atualizado e despesa lançada.");
   }
 
+  async function readReceipt(file: File) {
+    setError("");
+    setReceiptImportBusy(true);
+    try {
+      const { blob, base64, qrText, qrDecodeFailed } = await prepareReceiptImage(file);
+      const qrDetails = qrText ? getSefazAmQrDetails(qrText) : { accessKey: null, url: null };
+      const response = await fetch("/api/receipts/parse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          image: { mimeType: blob.type, data: base64 },
+          accessKey: qrDetails.accessKey,
+        }),
+      });
+      const result = await response.json() as ReceiptExtraction & { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Não foi possível ler a nota.");
+
+      const items: ReceiptDraftLine[] = result.items.map((item) => {
+        const suggestedItem = inventory.find((inventoryItem) => inventoryItem.id === item.suggestedInventoryId);
+        const stockUnit = suggestedItem && receiptUnits.includes(suggestedItem.unit as ReceiptUnit)
+          ? suggestedItem.unit as ReceiptUnit
+          : item.unit;
+        return {
+          ...item,
+          inventoryItemId: suggestedItem?.id ?? null,
+          newItemName: item.description.slice(0, 120),
+          stockQuantity: item.quantity,
+          stockUnit,
+        };
+      });
+      setReceiptDraft({
+        ...result,
+        accessKey: qrDetails.accessKey ?? result.accessKey,
+        sefazUrl: qrDetails.url,
+        qrDecodeFailed,
+        idempotencyKey: window.crypto.randomUUID(),
+        items,
+      });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não foi possível ler a foto da nota.");
+    } finally {
+      setReceiptImportBusy(false);
+    }
+  }
+
+  function updateReceiptLine(index: number, patch: Partial<ReceiptDraftLine>) {
+    setReceiptDraft((current) => current
+      ? { ...current, items: current.items.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item) }
+      : current);
+  }
+
+  async function importReceipt() {
+    if (!supabase || !householdId || !receiptDraft) return;
+    if (!receiptDraft.items.length || receiptDraft.items.some((item) => (
+      !Number.isFinite(item.stockQuantity) || item.stockQuantity <= 0 ||
+      (!item.inventoryItemId && !item.newItemName.trim())
+    ))) {
+      setError("Revise cada item, a quantidade e o vínculo com a despensa.");
+      return;
+    }
+    if (receiptDraft.total === null || !Number.isFinite(receiptDraft.total) || receiptDraft.total < 0 || !receiptDraft.invoiceDate) {
+      setError("Informe um total e uma data válidos para a nota.");
+      return;
+    }
+
+    await runAction(async () => {
+      const { error: importError } = await supabase.rpc("import_household_receipt", {
+        target_household_id: householdId,
+        request_idempotency_key: receiptDraft.idempotencyKey,
+        receipt_access_key: receiptDraft.accessKey,
+        receipt_merchant: receiptDraft.merchant,
+        receipt_date: receiptDraft.invoiceDate,
+        receipt_total: receiptDraft.total,
+        receipt_items: receiptDraft.items.map((item) => ({
+          inventoryItemId: item.inventoryItemId,
+          newItemName: item.newItemName.trim(),
+          category: item.category,
+          quantity: item.stockQuantity,
+          unit: item.stockUnit,
+          unitPrice: item.unitPrice,
+        })),
+      });
+      if (importError) {
+        if (importError.message.includes("already been imported")) {
+          throw new Error("Esta nota já foi importada. Não lancei a despesa novamente.");
+        }
+        throw importError;
+      }
+      setReceiptDraft(null);
+      setPantryView("stock");
+    }, "Nota registrada: estoque atualizado e despesa lançada.");
+  }
+
   async function payBill(bill: Bill) {
     if (!supabase) return;
     await runAction(async () => {
@@ -786,8 +905,29 @@ export default function HomePage() {
               <button onClick={() => { setInventoryUnit("un"); setModal("inventory"); }} className="grid h-10 w-10 place-items-center rounded-full bg-ios-blue text-white"><Plus size={20} /></button>
             </div>
             <Segmented value={pantryView} onChange={setPantryView} options={[["stock", "Estoque"], ["shopping", `Compras${lowStock.length ? ` · ${lowStock.length}` : ""}`]]} />
+            <input
+              ref={receiptInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void readReceipt(file);
+              }}
+            />
             {pantryView === "stock" ? (
-              <Card title="Estoque da casa">
+              <Card title="Estoque da casa" action={
+                <button
+                  onClick={() => receiptInputRef.current?.click()}
+                  disabled={receiptImportBusy || busy}
+                  className="flex items-center gap-1.5 rounded-xl bg-blue-50 px-3 py-2 text-xs font-semibold text-ios-blue disabled:opacity-50"
+                >
+                  {receiptImportBusy ? <LoaderCircle className="animate-spin" size={16} /> : <Camera size={16} />}
+                  {receiptImportBusy ? "Lendo nota…" : "Fotografar nota"}
+                </button>
+              }>
                 {inventory.length ? inventory.map((item) => {
                   const daysUntilEmpty = inventoryForecastById.get(item.id)?.daysUntilEmpty;
                   const adjustmentAmount = stockAdjustmentAmount(item.unit);
@@ -803,8 +943,8 @@ export default function HomePage() {
                 <Card title="Precisa comprar">
                   {lowStock.length ? lowStock.map((item) => <div key={item.id} className="flex items-center justify-between border-t border-gray-100 py-3 first:border-0"><div className="flex items-center gap-3"><div className="grid h-9 w-9 place-items-center rounded-xl bg-orange-50 text-ios-orange"><ShoppingCart size={17} /></div><div><p className="font-medium">{item.name}</p><p className="text-xs text-gray-500">Estoque: {item.quantity} {item.unit}</p></div></div><span className="text-sm text-gray-500">mín. {item.min_quantity}</span></div>) : <EmptyState text="Sua lista está vazia; estoque completo!" />}
                 </Card>
-                <button onClick={() => void finishPurchase()} disabled={!lowStock.length || busy} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-ios-green py-3.5 font-semibold text-white shadow-card disabled:opacity-50"><Check size={18} /> Finalizar compra</button>
-                <p className="px-2 text-center text-xs text-gray-500">Ao finalizar, os itens abaixo do mínimo serão repostos e o total será lançado como despesa.</p>
+                <button onClick={() => void finishPurchase()} disabled={!lowStock.length || busy} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-ios-green py-3.5 font-semibold text-white shadow-card disabled:opacity-50"><Check size={18} /> Compra manual</button>
+                <p className="px-2 text-center text-xs text-gray-500">A compra manual repõe os itens abaixo do mínimo e lança o total como despesa.</p>
               </>
             )}
           </div>
@@ -983,6 +1123,155 @@ export default function HomePage() {
         </form>
         }
       </ModalShell>}
+
+      {receiptDraft && <ModalShell
+        title="Conferir nota fiscal"
+        onClose={() => { if (!busy) setReceiptDraft(null); }}
+      >
+        <div className="space-y-4">
+          <p className="rounded-xl bg-blue-50 p-3 text-xs leading-relaxed text-blue-900">
+            {receiptDraft.qrDecodeFailed
+              ? "Não consegui ler o QR Code; os dados abaixo vieram do Gemini. "
+              : "A leitura foi feita pelo Gemini. "}
+            Confirme os nomes e quantidades. Só será salvo ao concluir: os itens somam na despensa, não na lista de compras, e o total vira despesa.
+          </p>
+          {receiptDraft.accessKey ? (
+            <div className="rounded-xl bg-gray-50 p-3">
+              <p className="break-all text-xs text-gray-600">Chave NFC-e: {receiptDraft.accessKey}</p>
+              <a
+                href={receiptDraft.sefazUrl ?? "https://sistemas.sefaz.am.gov.br/nfceweb/formConsulta.do"}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-2 inline-flex items-center gap-1.5 text-sm font-semibold text-ios-blue"
+              >
+                Conferir na SEFAZ-AM <ExternalLink size={15} />
+              </a>
+              <p className="mt-1 text-[11px] leading-relaxed text-gray-500">A consulta oficial pode pedir CAPTCHA; os itens importados vêm da foto.</p>
+            </div>
+          ) : <p className="rounded-xl bg-orange-50 p-3 text-xs text-orange-900">Não identifiquei a chave/QR da NFC-e. Você ainda pode revisar e importar os dados lidos da foto.</p>}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Mercado">
+              <input
+                value={receiptDraft.merchant ?? ""}
+                onChange={(event) => setReceiptDraft({ ...receiptDraft, merchant: event.target.value })}
+                maxLength={120}
+                className={inputClass}
+                placeholder="Nome do estabelecimento"
+              />
+            </Field>
+            <Field label="Data da compra">
+              <input
+                type="date"
+                value={receiptDraft.invoiceDate ?? ""}
+                onChange={(event) => setReceiptDraft({ ...receiptDraft, invoiceDate: event.target.value })}
+                required
+                className={inputClass}
+              />
+            </Field>
+          </div>
+          {(!receiptDraft.invoiceDate || receiptDraft.total === null || !Number.isFinite(receiptDraft.total)) && <p className="text-xs leading-relaxed text-ios-orange">Não consegui ler a data ou o total com segurança. Confira e preencha os campos antes de salvar.</p>}
+          <Field label="Total da nota (R$)">
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={receiptDraft.total !== null && Number.isFinite(receiptDraft.total) ? receiptDraft.total : ""}
+              onChange={(event) => setReceiptDraft({ ...receiptDraft, total: event.target.valueAsNumber })}
+              required
+              className={inputClass}
+            />
+          </Field>
+
+          <div className="space-y-3">
+            <h3 className="text-sm font-semibold">Itens da nota · {receiptDraft.items.length}</h3>
+            {receiptDraft.items.map((line, index) => {
+              const selectedItem = inventory.find((item) => item.id === line.inventoryItemId);
+              return <article key={`${line.description}-${index}`} className="space-y-3 rounded-2xl border border-gray-200 p-3">
+                <div>
+                  <p className="break-words text-sm font-semibold">{line.description}</p>
+                  <p className="mt-0.5 text-xs text-gray-500">
+                    Nota: {line.quantity} {line.unit}{line.lineTotal !== null ? ` · ${money.format(line.lineTotal)}` : ""}
+                  </p>
+                </div>
+                <Field label="Vincular ao estoque">
+                  <select
+                    value={line.inventoryItemId ?? ""}
+                    onChange={(event) => {
+                      const nextItem = inventory.find((item) => item.id === event.target.value);
+                      const nextUnit = nextItem && receiptUnits.includes(nextItem.unit as ReceiptUnit)
+                        ? nextItem.unit as ReceiptUnit
+                        : line.unit;
+                      updateReceiptLine(index, {
+                        inventoryItemId: nextItem?.id ?? null,
+                        newItemName: line.description.slice(0, 120),
+                        stockQuantity: line.quantity,
+                        stockUnit: nextUnit,
+                      });
+                    }}
+                    className={inputClass}
+                  >
+                    <option value="">Cadastrar como item novo</option>
+                    {inventory.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.unit}</option>)}
+                  </select>
+                </Field>
+                {!selectedItem && <>
+                  <Field label="Nome na despensa">
+                    <input
+                      value={line.newItemName}
+                      onChange={(event) => updateReceiptLine(index, { newItemName: event.target.value })}
+                      maxLength={120}
+                      required
+                      className={inputClass}
+                    />
+                  </Field>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="Categoria">
+                      <select
+                        value={line.category}
+                        onChange={(event) => updateReceiptLine(index, { category: event.target.value as ReceiptCategory })}
+                        className={inputClass}
+                      >
+                        {receiptCategories.map((category) => <option key={category} value={category}>{category}</option>)}
+                      </select>
+                    </Field>
+                    <Field label="Unidade">
+                      <select
+                        value={line.stockUnit}
+                        onChange={(event) => updateReceiptLine(index, { stockUnit: event.target.value as ReceiptUnit })}
+                        className={inputClass}
+                      >
+                        {receiptUnits.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
+                      </select>
+                    </Field>
+                  </div>
+                </>}
+                <Field label={`Quantidade a adicionar (${line.stockUnit})`}>
+                  <input
+                    type="number"
+                    min="0.001"
+                    step="0.001"
+                    value={Number.isFinite(line.stockQuantity) ? line.stockQuantity : ""}
+                    onChange={(event) => updateReceiptLine(index, { stockQuantity: event.target.valueAsNumber })}
+                    required
+                    className={inputClass}
+                  />
+                </Field>
+                {line.unit !== line.stockUnit && <p className="text-xs leading-relaxed text-ios-orange">A unidade da nota ({line.unit}) difere da despensa ({line.stockUnit}). Revise a quantidade a adicionar.</p>}
+              </article>;
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => void importReceipt()}
+            disabled={busy || receiptImportBusy || !receiptDraft.items.length}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-ios-green py-3 font-semibold text-white disabled:opacity-50"
+          >
+            {busy ? <LoaderCircle className="animate-spin" size={17} /> : <Check size={17} />}
+            Confirmar estoque e despesa
+          </button>
+        </div>
+      </ModalShell>}
     </div>
   );
 }
@@ -1055,16 +1344,16 @@ function AISection({ insights, forecasts, hasInventory, question, setQuestion, o
   busy: boolean;
 }) {
   return <Card>
-    <div className="mb-3 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-purple-50 text-purple-600"><BrainCircuit size={20} /></div><div><h2 className="font-semibold">Inteligência LarEmDia</h2><p className="text-xs text-gray-500">Aprende o ritmo do estoque e sugere compras</p></div><Sparkles className="ml-auto text-ios-orange" size={18} /></div>
+    <div className="mb-3 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-purple-50 text-purple-600"><BrainCircuit size={20} /></div><div><h2 className="font-semibold">Inteligência LarEmDia</h2><p className="text-xs text-gray-500">Respostas curtas com dados da casa</p></div><Sparkles className="ml-auto text-ios-orange" size={18} /></div>
     <div className="mb-3 rounded-xl bg-purple-50/70 p-3">
       <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-purple-800">Previsão da despensa</p>
       {forecasts.length
         ? forecasts.map((item) => <div key={item.id} className="flex items-center justify-between gap-3 border-t border-purple-100 py-2 first:border-0"><div className="min-w-0"><p className="truncate text-sm font-semibold text-gray-800">{item.name}</p><p className="text-xs text-gray-600">{item.quantity} {item.unit} · estoque para ~{item.daysUntilEmpty} dias</p></div><span className="shrink-0 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-purple-800">Planejar compra</span></div>)
-        : <p className="text-xs leading-relaxed text-gray-600">{hasInventory ? "Ainda estou aprendendo o ritmo de uso. Registre algumas saídas e reposições na despensa para começar a estimar quando cada item pode acabar." : "Cadastre itens e registre saídas na despensa para eu aprender o ritmo de uso e prever reposições."}</p>}
+        : <p className="text-xs leading-relaxed text-gray-600">{hasInventory ? "Ainda sem histórico suficiente. Registre consumos para prever reposições." : "Cadastre itens e registre consumos para prever reposições."}</p>}
     </div>
-    <div className="mb-3 space-y-2">{insights.length ? insights.slice(0, 2).map((item) => <div key={item.id} className="rounded-xl bg-[#F8F8FA] p-3 text-sm leading-relaxed text-gray-700"><p className="mb-2 rounded-lg bg-white px-3 py-2 text-xs font-medium text-gray-600"><span className="font-semibold text-gray-800">Pergunta:</span> {item.question || "Pergunta não registrada"}</p><p>{item.content}</p><p className="mt-2 text-[11px] text-gray-400">{dateTimeLabel(item.created_at)}</p></div>) : <p className="text-sm text-gray-500">Peça uma dica baseada nas movimentações, no estoque e nas manutenções da família.</p>}</div>
+    <div className="mb-3 space-y-2">{insights.length ? insights.slice(0, 2).map((item) => <div key={item.id} className="rounded-xl bg-[#F8F8FA] p-3 text-sm leading-relaxed text-gray-700"><p className="mb-2 rounded-lg bg-white px-3 py-2 text-xs font-medium text-gray-600"><span className="font-semibold text-gray-800">Pergunta:</span> {item.question || "Pergunta não registrada"}</p><p className="whitespace-pre-line">{item.content}</p><p className="mt-2 text-[11px] text-gray-400">{dateTimeLabel(item.created_at)}</p></div>) : <p className="text-sm text-gray-500">Pergunte sobre gastos, estoque ou manutenções.</p>}</div>
     <form onSubmit={(event) => { event.preventDefault(); onAsk(); }} className="flex gap-2">
-      <input value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={500} placeholder="Ex.: o que pode acabar em breve?" className="min-w-0 flex-1 rounded-xl bg-ios-background px-3.5 py-3 text-sm outline-none focus:ring-2 focus:ring-blue-200" />
+      <input value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={500} placeholder="Ex.: o que preciso comprar primeiro?" className="min-w-0 flex-1 rounded-xl bg-ios-background px-3.5 py-3 text-sm outline-none focus:ring-2 focus:ring-blue-200" />
       <button disabled={busy} aria-label="Gerar dica" className="grid w-12 shrink-0 place-items-center rounded-xl bg-ios-blue text-white disabled:opacity-50">{busy ? <LoaderCircle className="animate-spin" size={18} /> : <ArrowUpRight size={19} />}</button>
     </form>
   </Card>;
@@ -1098,6 +1387,60 @@ function modalTitle(modal: Exclude<Modal, null>) {
 
 function profileLabel(profileId: string | null, profiles: FamilyProfile[]) {
   return profileId ? profiles.find((profile) => profile.id === profileId)?.name ?? "Perfil" : "Família";
+}
+
+async function prepareReceiptImage(file: File) {
+  const sourceUrl = URL.createObjectURL(file);
+  const image = new Image();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error("Não consegui abrir essa imagem. Escolha uma foto JPG ou PNG."));
+      image.src = sourceUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(sourceUrl);
+  }
+
+  const makeJpeg = async (maxDimension: number, quality: number) => {
+    const scale = Math.min(1, maxDimension / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Este navegador não conseguiu preparar a foto.");
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+    if (!blob) throw new Error("Não consegui preparar a foto para leitura.");
+    return blob;
+  };
+
+  let blob = await makeJpeg(2400, 0.88);
+  if (blob.size > 2.8 * 1024 * 1024) blob = await makeJpeg(1800, 0.78);
+  if (blob.size > 3 * 1024 * 1024) throw new Error("A foto continua muito grande. Tire outra com menos resolução.");
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Não consegui ler a foto."));
+    reader.onerror = () => reject(new Error("Não consegui ler a foto."));
+    reader.readAsDataURL(blob);
+  });
+  const base64Start = dataUrl.indexOf(",");
+  if (base64Start < 0) throw new Error("Formato de imagem inválido.");
+
+  const qrUrl = URL.createObjectURL(blob);
+  let qrText: string | null = null;
+  let qrDecodeFailed = false;
+  try {
+    const { BrowserQRCodeReader } = await import("@zxing/browser");
+    const result = await new BrowserQRCodeReader().decodeFromImageUrl(qrUrl);
+    qrText = result.getText();
+  } catch {
+    qrDecodeFailed = true;
+  } finally {
+    URL.revokeObjectURL(qrUrl);
+  }
+  return { blob, base64: dataUrl.slice(base64Start + 1), qrText, qrDecodeFailed };
 }
 
 function decodeVapidKey(value: string) {

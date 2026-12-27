@@ -14,7 +14,8 @@ O Supabase fornece banco de dados e login.
    - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (ou a variável legada `NEXT_PUBLIC_SUPABASE_ANON_KEY`)
 3. Em **Authentication**, mantenha o provedor de e-mail/senha habilitado e desligue **Allow new users to sign up / Enable Sign-ups**. Crie só a sua conta em **Authentication → Users → Add user**; confirme o e-mail ou marque o usuário como confirmado.
 4. Execute [`supabase/schema.sql`](./supabase/schema.sql) no **SQL Editor**.
-5. No mesmo SQL Editor, execute o bloco abaixo, substituindo `SEU_EMAIL`. Ele cria (ou associa) a única casa à sua conta:
+5. Execute também [`supabase/receipt-import.sql`](./supabase/receipt-import.sql) para habilitar a importação segura de notas, atualizando estoque e despesa em uma única transação.
+6. No mesmo SQL Editor, execute o bloco abaixo, substituindo `SEU_EMAIL`. Ele cria (ou associa) a única casa à sua conta:
 
 ```sql
 do $$
@@ -48,7 +49,7 @@ begin
 end $$;
 ```
 
-6. Copie `.env.example` para `.env.local` e defina `APP_OWNER_EMAIL` com o mesmo e-mail da conta criada.
+7. Copie `.env.example` para `.env.local` e defina `APP_OWNER_EMAIL` com o mesmo e-mail da conta criada.
 
 ### Obrigatório: Google reCAPTCHA
 
@@ -85,6 +86,8 @@ Um ciclo de lava-roupas desconta como dose inicial `100 ml` de sabão líquido e
 
 Ao pedir uma análise, a Inteligência LarEmDia envia ao Gemini o estoque, as médias registradas e os registros recentes de consumo para sugerir reposições. A pergunta e a resposta ficam juntas no histórico da IA; análises antigas, feitas antes de salvar a pergunta, aparecem como “Pergunta não registrada”. Para isso, configure `GEMINI_API_KEY`. As análises são solicitadas pelo usuário; não há chamadas automáticas contínuas à IA.
 
+Na aba **Despensa → Estoque**, **Fotografar nota** envia a imagem temporariamente ao Gemini para extrair mercado, data, total e itens; a foto não é armazenada pelo app. Se detectar o QR da NFC-e, o app mostra a chave e um link de conferência da SEFAZ-AM. A consulta oficial pode exigir CAPTCHA, então os dados importados vêm da foto, não de uma API pública da SEFAZ. Revise as sugestões de correspondência, unidades e quantidades antes de confirmar; os itens comprados são somados à despensa (não adicionados à lista de compras) e o total é lançado como uma única despesa. Execute `supabase/receipt-import.sql` no SQL Editor depois do schema para habilitar essa gravação atômica.
+
 ### Unidades de manutenção e telas maiores
 
 Manutenções por calendário usam `dias`, `meses` ou `anos`; manutenções por uso usam `horas` ou `ciclos`. Ao concluir uma manutenção por calendário, a próxima data é calculada usando o intervalo e a unidade escolhidos. Execute novamente `supabase/schema.sql` para normalizar registros existentes e aplicar a validação dessas opções.
@@ -93,7 +96,7 @@ A interface ocupa toda a tela, sem moldura centralizada. A navegação inferior 
 
 ## Chaves opcionais
 
-- **Gemini / Google AI Studio** — para responder perguntas e analisar estoque/consumo com IA. Obtenha uma chave em [aistudio.google.com/apikey](https://aistudio.google.com/apikey) e configure `GEMINI_API_KEY`. Sem ela, as previsões locais baseadas no histórico continuam disponíveis, mas não é possível gerar respostas do Gemini.
+- **Gemini / Google AI Studio** — para responder perguntas, analisar estoque/consumo e ler fotos de notas fiscais. Obtenha uma chave em [aistudio.google.com/apikey](https://aistudio.google.com/apikey) e configure `GEMINI_API_KEY`. Sem ela, as previsões locais baseadas no histórico continuam disponíveis, mas não é possível gerar respostas do Gemini nem importar nota por foto.
 - **Smart Life / Tuya Cloud** — importa nomes e estados dos dispositivos vinculados. Crie um projeto **Smart Home**, vincule a conta Smart Life e habilite as APIs de consulta. `TUYA_BASE_URL` é o endpoint do data center do projeto; `TUYA_ACCESS_ID`, `TUYA_ACCESS_SECRET` e `TUYA_USER_ID` vêm do projeto/conta vinculada. As chaves ficam somente no servidor. A sincronização é de leitura: os indicadores não enviam comandos físicos. Depois de configurar o agendamento descrito abaixo, o estado atualiza a cada 15 minutos; também é possível sincronizar manualmente. Confira a cota Trial no painel Tuya.
 - **Skill privada Alexa** — crie uma skill Custom no [Alexa Developer Console](https://developer.amazon.com/alexa/console/ask), escolha Português (Brasil), importe o modelo completo de [`alexa/interactionModels/custom/pt-BR.json`](./alexa/interactionModels/custom/pt-BR.json) e salve/construa o modelo. Configure o endpoint HTTPS `https://SEU-DOMINIO/api/alexa/skill` e `ALEXA_SKILL_ID` + `SUPABASE_SERVICE_ROLE_KEY` na Vercel; deixe a skill em teste/desenvolvimento na mesma conta Amazon dos Echo. Execute novamente [`supabase/schema.sql`](./supabase/schema.sql) no SQL Editor para criar as funções de servidor de estoque, compra, pagamento e manutenção. A skill atende consultas e alterações por voz em resumo da casa, despensa/compras, financeiro, tarefas, manutenções, perfis e dicas Gemini. Quando um comando combina valores com nomes livres (por exemplo, quantidade e item), a Alexa coleta o valor e depois pergunta o nome em uma segunda fala; isso preserva nomes dinâmicos sem limitar a despensa a uma lista fixa. Após respostas e ações concluídas, a sessão permanece aberta para outro pedido; diga “parar” para encerrá-la. As alterações repetem os dados e exigem “sim” antes de gravar; “não” cancela. Para associar um lançamento a um perfil, diga “para o perfil [nome]”; por padrão, fica compartilhado com a família. A IA também precisa de `GEMINI_API_KEY`. Consulte o tutorial no app em `/tutoriais/alexa`. O endpoint valida assinatura, horário e ID da skill antes de processar cada requisição.
 - **Lava-roupas LG ThinQ (somente leitura)** — a integração consulta a API ThinQ Connect e não envia comandos para a máquina. Acesse o [portal LG ThinQ Developer](https://smartsolution.developer.lge.com/en/developer/apiManage/thinq_connect), vincule a mesma conta LG usada no app ThinQ e crie um Personal Access Token com acesso de leitura à lista e ao estado dos aparelhos. Configure `LG_THINQ_ACCESS_TOKEN`, `LG_THINQ_API_KEY`, `LG_THINQ_CLIENT_ID` (UUID estável), `LG_THINQ_COUNTRY_CODE` e `LG_THINQ_API_REGION` no servidor. O API key do cliente é diferente do PAT; consulte o [SDK publicado pela LG](https://github.com/thinq-connect/pythinqconnect/blob/main/thinqconnect/const.py) para obter a chave de cliente. Para conta brasileira, use `BR` e `aic`. O cron do Supabase consulta o estado a cada 15 minutos e processa somente a transição de ciclo ativo para concluído; a primeira consulta grava o estado inicial sem gerar um ciclo falso.
@@ -112,7 +115,7 @@ A interface ocupa toda a tela, sem moldura centralizada. A navegação inferior 
 | `APP_OWNER_EMAIL` | Obrigatória | Único e-mail autorizado a entrar no app |
 | `NEXT_PUBLIC_RECAPTCHA_SITE_KEY` | Obrigatória | Chave pública reCAPTCHA v3 |
 | `RECAPTCHA_SECRET_KEY` | Obrigatória | Chave secreta reCAPTCHA v3; somente no servidor |
-| `GEMINI_API_KEY` | Opcional | Dicas de economia com IA |
+| `GEMINI_API_KEY` | Opcional | Dicas de economia e leitura de notas fiscais com IA |
 | `TUYA_BASE_URL` | Opcional | Endpoint/região da Tuya Cloud |
 | `TUYA_ACCESS_ID` | Opcional | Access ID do projeto Tuya Cloud |
 | `TUYA_ACCESS_SECRET` | Opcional | Access Secret; somente no servidor |

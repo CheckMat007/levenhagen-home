@@ -13,6 +13,7 @@
     "@google/genai": "^1.11.0",
     "@supabase/ssr": "^0.6.1",
     "@supabase/supabase-js": "^2.50.0",
+    "@zxing/browser": "^0.1.5",
     "ask-sdk-core": "^2.14.0",
     "ask-sdk-express-adapter": "^2.14.0",
     "lucide-react": "^0.468.0",
