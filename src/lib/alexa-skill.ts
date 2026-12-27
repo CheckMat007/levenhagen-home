@@ -724,7 +724,17 @@ async function processIntent(context: SkillContext, envelope: AlexaEnvelope) {
     return response("Tudo bem. Não havia nenhuma alteração aguardando confirmação.");
   }
   if (intentName === "AMAZON.YesIntent") {
-    if (state.taskDraft && !state.pendingAction) {
+    if (state.pendingAction) {
+      try {
+        const completed = await executePending(context, state.pendingAction);
+        return response(completed);
+      } catch (error) {
+        if (error instanceof AlexaUserError) return response(error.message);
+        console.error("Alexa confirmed action failed", error);
+        return response("Não consegui concluir a alteração. Confira os dados e tente novamente.");
+      }
+    }
+    if (state.taskDraft) {
       return response(
         !state.taskDraft.createdByProfileId
           ? "Quem criou? Diga: criada por [perfil]."
@@ -747,26 +757,7 @@ async function processIntent(context: SkillContext, envelope: AlexaEnvelope) {
     if (state.transactionDraft) return response("Ainda falta a descrição. Diga: descrição, seguida do motivo.", state, true);
     if (state.maintenanceDraft) return response("Ainda falta o nome da manutenção.", state, true);
     if (state.maintenanceIncrementDraft) return response("Ainda falta dizer qual manutenção atualizar.", state, true);
-    if (state.taskDraft) {
-      return response(
-        !state.taskDraft.createdByProfileId
-          ? "Quem criou? Diga: criada por [perfil]."
-          : "Quem fará? Diga: responsável [perfil] ou sem responsável.",
-        state,
-        true,
-      );
-    }
-    if (!state.pendingAction) {
-      return response("Não há alteração aguardando confirmação. Diga o que gostaria de fazer.", {}, true);
-    }
-    try {
-      const completed = await executePending(context, state.pendingAction);
-      return response(completed);
-    } catch (error) {
-      if (error instanceof AlexaUserError) return response(error.message);
-      console.error("Alexa confirmed action failed", error);
-      return response("Não consegui concluir a alteração. Confira os dados e tente novamente.");
-    }
+    return response("Não há alteração aguardando confirmação. Diga o que gostaria de fazer.", {}, true);
   }
   if (state.pendingAction) {
     return response("Há uma alteração aguardando confirmação. Diga sim para gravar, não para cancelar, ou cancelar para sair.", state, true);
