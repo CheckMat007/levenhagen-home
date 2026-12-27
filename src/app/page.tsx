@@ -24,6 +24,7 @@ import {
   Power,
   Refrigerator,
   RefreshCw,
+  Search,
   Settings,
   ShoppingCart,
   Sparkles,
@@ -152,6 +153,11 @@ const stockAdjustmentAmount = (unit: string) => {
 };
 const dateLabel = (date: string) => new Date(`${date.slice(0, 10)}T12:00:00`).toLocaleDateString("pt-BR", { day: "numeric", month: "short" });
 const dateTimeLabel = (date: string) => new Date(date).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+const normalizeSearchValue = (value: string) => value
+  .normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "")
+  .toLocaleLowerCase("pt-BR")
+  .trim();
 const navItems: { id: Tab; label: string; mobileLabel: string; icon: typeof House }[] = [
   { id: "home", label: "Início", mobileLabel: "Início", icon: House },
   { id: "finance", label: "Financeiro", mobileLabel: "Finanças", icon: Wallet },
@@ -167,6 +173,10 @@ export default function HomePage() {
   const [tab, setTab] = useState<Tab>("home");
   const [financeView, setFinanceView] = useState<"bills" | "statement">("bills");
   const [pantryView, setPantryView] = useState<"stock" | "shopping">("stock");
+  const [pantrySearch, setPantrySearch] = useState("");
+  const [pantryCategoryFilter, setPantryCategoryFilter] = useState("all");
+  const [pantryStockFilter, setPantryStockFilter] = useState<"all" | "low" | "available">("all");
+  const [pantrySort, setPantrySort] = useState<"name" | "category" | "quantity-asc" | "quantity-desc">("name");
   const [householdId, setHouseholdId] = useState("");
   const [householdName, setHouseholdName] = useState("Minha família");
   const [userEmail, setUserEmail] = useState("");
@@ -350,6 +360,41 @@ export default function HomePage() {
     : profiles.find((profile) => profile.id === financeProfileFilter)?.name ?? "Perfil";
 
   const lowStock = inventory.filter((item) => Number(item.quantity) <= Number(item.min_quantity));
+  const pantryCategories = [...new Set(inventory.map((item) => item.category.trim()).filter(Boolean))]
+    .sort((left, right) => left.localeCompare(right, "pt-BR"));
+  const pantrySearchTerms = normalizeSearchValue(pantrySearch).split(/\s+/).filter(Boolean);
+  const filterPantryItems = (items: InventoryItem[], includeStockFilter: boolean) => {
+    const filtered = items.filter((item) => {
+      const isLowStock = Number(item.quantity) <= Number(item.min_quantity);
+      if (pantryCategoryFilter !== "all" && normalizeSearchValue(item.category) !== normalizeSearchValue(pantryCategoryFilter)) return false;
+      if (includeStockFilter && pantryStockFilter === "low" && !isLowStock) return false;
+      if (includeStockFilter && pantryStockFilter === "available" && isLowStock) return false;
+      const searchableText = normalizeSearchValue([
+        item.name,
+        item.category,
+        item.unit,
+        `${item.quantity} ${item.unit}`,
+        `mínimo ${item.min_quantity}`,
+        isLowStock ? "estoque baixo repor comprar acabando" : "estoque adequado disponível suficiente",
+      ].join(" "));
+      return pantrySearchTerms.every((term) => searchableText.includes(term));
+    });
+
+    return filtered.sort((left, right) => {
+      if (pantrySort === "category") {
+        return left.category.localeCompare(right.category, "pt-BR") || left.name.localeCompare(right.name, "pt-BR");
+      }
+      if (pantrySort === "quantity-asc") return Number(left.quantity) - Number(right.quantity) || left.name.localeCompare(right.name, "pt-BR");
+      if (pantrySort === "quantity-desc") return Number(right.quantity) - Number(left.quantity) || left.name.localeCompare(right.name, "pt-BR");
+      return left.name.localeCompare(right.name, "pt-BR");
+    });
+  };
+  const filteredInventory = filterPantryItems(inventory, true);
+  const filteredLowStock = filterPantryItems(lowStock, false);
+  const hasPantryFilters = Boolean(pantrySearch.trim()) ||
+    pantryCategoryFilter !== "all" ||
+    pantrySort !== "name" ||
+    (pantryView === "stock" && pantryStockFilter !== "all");
   const inventoryForecast = getInventoryForecast(inventory);
   const upcomingRestockForecast = getUpcomingRestockForecast(inventory).slice(0, 4);
   const inventoryForecastById = new Map(inventoryForecast.map((item) => [item.id, item]));
@@ -904,7 +949,10 @@ export default function HomePage() {
               <div><p className="text-sm text-gray-500">{inventory.length} itens cadastrados</p><h2 className="text-2xl font-bold">Despensa & compras</h2></div>
               <button onClick={() => { setInventoryUnit("un"); setModal("inventory"); }} className="grid h-10 w-10 place-items-center rounded-full bg-ios-blue text-white"><Plus size={20} /></button>
             </div>
-            <Segmented value={pantryView} onChange={setPantryView} options={[["stock", "Estoque"], ["shopping", `Compras${lowStock.length ? ` · ${lowStock.length}` : ""}`]]} />
+            <Segmented value={pantryView} onChange={(view) => {
+              setPantryView(view);
+              if (view === "shopping") setPantryStockFilter("all");
+            }} options={[["stock", "Estoque"], ["shopping", `Compras${lowStock.length ? ` · ${lowStock.length}` : ""}`]]} />
             <input
               ref={receiptInputRef}
               type="file"
@@ -917,6 +965,68 @@ export default function HomePage() {
                 if (file) void readReceipt(file);
               }}
             />
+            <section aria-label="Filtros da despensa" className="space-y-3 rounded-2xl bg-white p-3 shadow-card">
+              <label className="relative block">
+                <Search aria-hidden="true" size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                <input
+                  type="search"
+                  value={pantrySearch}
+                  onChange={(event) => setPantrySearch(event.target.value)}
+                  placeholder="Buscar por nome, categoria ou unidade"
+                  aria-label="Buscar itens da despensa"
+                  className="w-full rounded-xl bg-ios-background py-3 pl-10 pr-3 text-sm outline-none focus:ring-2 focus:ring-blue-200"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  aria-label="Filtrar por categoria"
+                  value={pantryCategoryFilter}
+                  onChange={(event) => setPantryCategoryFilter(event.target.value)}
+                  className="min-w-0 rounded-xl bg-ios-background px-3 py-3 text-sm outline-none focus:ring-2 focus:ring-blue-200"
+                >
+                  <option value="all">Todas as categorias</option>
+                  {pantryCategories.map((category) => <option key={category} value={category}>{category}</option>)}
+                </select>
+                {pantryView === "stock" && <select
+                  aria-label="Filtrar por nível de estoque"
+                  value={pantryStockFilter}
+                  onChange={(event) => setPantryStockFilter(event.target.value as typeof pantryStockFilter)}
+                  className="min-w-0 rounded-xl bg-ios-background px-3 py-3 text-sm outline-none focus:ring-2 focus:ring-blue-200"
+                >
+                  <option value="all">Qualquer estoque</option>
+                  <option value="low">Abaixo do mínimo</option>
+                  <option value="available">Estoque adequado</option>
+                </select>}
+                <select
+                  aria-label="Ordenar itens"
+                  value={pantrySort}
+                  onChange={(event) => setPantrySort(event.target.value as typeof pantrySort)}
+                  className={`min-w-0 rounded-xl bg-ios-background px-3 py-3 text-sm outline-none focus:ring-2 focus:ring-blue-200 ${pantryView === "stock" ? "col-span-2" : ""}`}
+                >
+                  <option value="name">Ordenar: nome</option>
+                  <option value="category">Ordenar: categoria</option>
+                  <option value="quantity-asc">Menor quantidade</option>
+                  <option value="quantity-desc">Maior quantidade</option>
+                </select>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs text-gray-500">
+                  {pantryView === "stock"
+                    ? `${filteredInventory.length} de ${inventory.length} itens`
+                    : `${filteredLowStock.length} de ${lowStock.length} para repor`}
+                </p>
+                {hasPantryFilters && <button
+                  type="button"
+                  onClick={() => {
+                    setPantrySearch("");
+                    setPantryCategoryFilter("all");
+                    setPantryStockFilter("all");
+                    setPantrySort("name");
+                  }}
+                  className="shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-ios-blue"
+                >Limpar filtros</button>}
+              </div>
+            </section>
             {pantryView === "stock" ? (
               <Card title="Estoque da casa" action={
                 <button
@@ -928,7 +1038,7 @@ export default function HomePage() {
                   {receiptImportBusy ? "Lendo nota…" : "Fotografar nota"}
                 </button>
               }>
-                {inventory.length ? inventory.map((item) => {
+                {filteredInventory.length ? filteredInventory.map((item) => {
                   const daysUntilEmpty = inventoryForecastById.get(item.id)?.daysUntilEmpty;
                   const adjustmentAmount = stockAdjustmentAmount(item.unit);
                   const consumeAmount = Math.min(adjustmentAmount, Number(item.quantity));
@@ -936,15 +1046,15 @@ export default function HomePage() {
                   <div className="min-w-0 flex-1"><p className="truncate font-medium">{item.name}</p><p className="text-xs text-gray-500">{item.category}{item.avg_days_per_unit ? ` · uso médio: 1 ${item.unit} a cada ~${Number(item.avg_days_per_unit).toFixed(0)} dias` : ""}</p><p className={`mt-0.5 text-sm ${Number(item.quantity) <= Number(item.min_quantity) ? "font-semibold text-ios-orange" : "text-gray-600"}`}>{item.quantity} {item.unit} <span className="font-normal text-gray-400">/ mínimo {item.min_quantity}</span></p>{daysUntilEmpty !== null && daysUntilEmpty !== undefined && <p className="mt-1 text-xs font-medium text-purple-700">No ritmo atual, estoque para ~{daysUntilEmpty} dias</p>}</div>
                   <div className="flex shrink-0 items-center gap-1.5"><button aria-label={`Consumir ${consumeAmount} ${item.unit} de ${item.name}`} title={`Consumir ${consumeAmount} ${item.unit}`} onClick={() => void changeStock(item, "consume")} disabled={busy || Number(item.quantity) <= 0} className="grid h-9 w-9 place-items-center rounded-full bg-gray-100 text-gray-700 disabled:opacity-40"><Minus size={16} /></button><button aria-label={`Repor ${adjustmentAmount} ${item.unit} de ${item.name}`} title={`Repor ${adjustmentAmount} ${item.unit}`} onClick={() => void changeStock(item, "restock")} disabled={busy} className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-ios-blue disabled:opacity-40"><Plus size={16} /></button><button aria-label={`Excluir ${item.name} da despensa`} title="Excluir item e histórico relacionado" onClick={() => void deleteInventoryItem(item)} disabled={busy} className="grid h-9 w-9 place-items-center rounded-full bg-red-50 text-ios-red disabled:opacity-40"><Trash2 size={16} /></button></div>
                 </div>;
-                }) : <EmptyState text="Adicione itens para acompanhar a despensa." />}
+                }) : <EmptyState text={inventory.length ? "Nenhum item encontrado. Ajuste ou limpe os filtros." : "Adicione itens para acompanhar a despensa."} />}
               </Card>
             ) : (
               <>
                 <Card title="Precisa comprar">
-                  {lowStock.length ? lowStock.map((item) => <div key={item.id} className="flex items-center justify-between border-t border-gray-100 py-3 first:border-0"><div className="flex items-center gap-3"><div className="grid h-9 w-9 place-items-center rounded-xl bg-orange-50 text-ios-orange"><ShoppingCart size={17} /></div><div><p className="font-medium">{item.name}</p><p className="text-xs text-gray-500">Estoque: {item.quantity} {item.unit}</p></div></div><span className="text-sm text-gray-500">mín. {item.min_quantity}</span></div>) : <EmptyState text="Sua lista está vazia; estoque completo!" />}
+                  {filteredLowStock.length ? filteredLowStock.map((item) => <div key={item.id} className="flex items-center justify-between border-t border-gray-100 py-3 first:border-0"><div className="flex items-center gap-3"><div className="grid h-9 w-9 place-items-center rounded-xl bg-orange-50 text-ios-orange"><ShoppingCart size={17} /></div><div><p className="font-medium">{item.name}</p><p className="text-xs text-gray-500">{item.category} · Estoque: {item.quantity} {item.unit}</p></div></div><span className="text-sm text-gray-500">mín. {item.min_quantity}</span></div>) : <EmptyState text={lowStock.length ? "Nenhum item encontrado. Ajuste ou limpe os filtros." : "Sua lista está vazia; estoque completo!"} />}
                 </Card>
                 <button onClick={() => void finishPurchase()} disabled={!lowStock.length || busy} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-ios-green py-3.5 font-semibold text-white shadow-card disabled:opacity-50"><Check size={18} /> Compra manual</button>
-                <p className="px-2 text-center text-xs text-gray-500">A compra manual repõe os itens abaixo do mínimo e lança o total como despesa.</p>
+                <p className="px-2 text-center text-xs text-gray-500">A compra manual repõe todos os itens abaixo do mínimo, inclusive os ocultos pelos filtros, e lança o total como despesa.</p>
               </>
             )}
           </div>
