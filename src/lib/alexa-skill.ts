@@ -332,22 +332,28 @@ function convertQuantity(quantity: number, spokenUnit: string, inventoryUnit: st
   return Math.round(quantity * source.factor / target.factor * 1000) / 1000;
 }
 
-function response(text: string, state: SessionState = {}, keepSession = false) {
-  const spoken = text.slice(0, 7000);
+function response(text: string, state: SessionState = {}, keepSession?: boolean) {
+  const continuation = "Mais alguma coisa?";
+  const repromptText = "Diga outro pedido ou parar.";
+  const spoken = (keepSession === undefined
+    ? `${text.slice(0, 7000 - continuation.length - 1)} ${continuation}`
+    : text).slice(0, 7000);
   const speech = { type: "PlainText", text: spoken };
   return {
     version: "1.0",
     sessionAttributes: state,
     response: {
       outputSpeech: speech,
-      ...(keepSession ? { reprompt: speech } : {}),
-      shouldEndSession: !keepSession,
+      ...(keepSession === false
+        ? {}
+        : { reprompt: keepSession === undefined ? { type: "PlainText", text: repromptText } : speech }),
+      shouldEndSession: keepSession === false,
     },
   };
 }
 
 function askToConfirm(action: PendingAction, description: string, state: SessionState = {}) {
-  return response(`${description} Confirma? Diga sim para continuar ou não para cancelar.`, { ...state, pendingAction: action }, true);
+  return response(`${description} Sim ou não?`, { ...state, pendingAction: action }, true);
 }
 
 function moneySpeech(amount: number) {
@@ -382,10 +388,10 @@ async function createPendingTask(
   state: SessionState,
 ) {
   if (!draft.createdByProfileId) {
-    return response(`Quem está criando a tarefa? Diga: criada por ${context.profiles.map((profile) => profile.name).join(" ou ")}.`, { ...state, taskDraft: draft }, true);
+    return response("Quem criou? Diga: criada por [perfil].", { ...state, taskDraft: draft }, true);
   }
   if (draft.assignedProfileId === undefined) {
-    return response(`Quem ficará responsável? Diga: responsável ${context.profiles.map((profile) => profile.name).join(" ou ")}, ou diga sem responsável.`, { ...state, taskDraft: draft }, true);
+    return response("Quem fará? Diga: responsável [perfil] ou sem responsável.", { ...state, taskDraft: draft }, true);
   }
   const action: PendingAction = {
     kind: "create-task",
@@ -398,7 +404,7 @@ async function createPendingTask(
   const assignee = draft.assignedProfileId
     ? context.profiles.find((profile) => profile.id === draft.assignedProfileId)?.name ?? "perfil escolhido"
     : "sem responsável";
-  return askToConfirm(action, `Criar a tarefa ${draft.title}, para ${assignee}, criada por ${creator}${draft.dueDate ? `, com prazo em ${dateSpeech(draft.dueDate)}` : ""}.`, state);
+  return askToConfirm(action, `Criar ${draft.title}, responsável ${assignee}, criada por ${creator}${draft.dueDate ? `, prazo ${dateSpeech(draft.dueDate)}` : ""}.`, state);
 }
 
 async function executePending(context: SkillContext, action: PendingAction) {
@@ -684,15 +690,15 @@ async function processIntent(context: SkillContext, envelope: AlexaEnvelope) {
   const request = envelope.request;
   const state = readSessionState(envelope.session?.attributes);
   if (!request?.type) {
-    return response("Até logo.");
+    return response("Até logo.", {}, false);
   }
   if (request.type === "LaunchRequest") {
-    return response("Posso ajudar com despensa, compras, financeiro, tarefas e manutenções. Por exemplo, pergunte: qual é o saldo do mês, ou diga: adicionar leite.", {}, true);
+    return response("LarEmDia. Como posso ajudar?", {}, true);
   }
 
   const intentName = request.intent?.name ?? "";
   if (intentName === "AMAZON.StopIntent" || intentName === "AMAZON.CancelIntent") {
-    return response("Tudo bem. Cancelei a conversa.");
+    return response("Tudo bem. Cancelei a conversa.", {}, false);
   }
   if (intentName === "AMAZON.HelpIntent" || intentName === "AMAZON.FallbackIntent") {
     if (state.pendingAction) return response("Estou aguardando sua confirmação. Diga sim para gravar a alteração ou não para cancelar.", state, true);
@@ -702,16 +708,16 @@ async function processIntent(context: SkillContext, envelope: AlexaEnvelope) {
     if (state.maintenanceDraft) return response("Diga o nome da manutenção, por exemplo: nome da manutenção filtro de água.", state, true);
     if (state.maintenanceIncrementDraft) return response("Diga qual manutenção atualizar, por exemplo: manutenção filtro do ar.", state, true);
     if (state.taskDraft && !state.taskDraft.createdByProfileId) {
-      return response(`Diga: criada por ${context.profiles.map((profile) => profile.name).join(" ou ")}. Se quiser incluir prazo, diga prazo em seguido da data primeiro.`, state, true);
+      return response("Quem criou? Diga: criada por [perfil].", state, true);
     }
     if (state.taskDraft && state.taskDraft.assignedProfileId === undefined) {
-      return response(`Diga: responsável ${context.profiles.map((profile) => profile.name).join(" ou ")}, ou sem responsável.`, state, true);
+      return response("Quem fará? Diga: responsável [perfil] ou sem responsável.", state, true);
     }
     if (state.billDraft) {
       if (!state.billDraft.title) return response("Diga o nome da conta, por exemplo: nome da conta luz.", state, true);
       return response("Diga: vence em, seguido da data de vencimento da conta.", state, true);
     }
-    return response("Você pode perguntar pelo saldo, contas, estoque, lista de compras, tarefas e manutenções. Também pode registrar receitas, despesas, tarefas e consumo. Toda alteração pede confirmação.", {}, true);
+    return response("Posso ajudar com saldo, despensa, contas, tarefas e manutenção.", {}, true);
   }
   if (intentName === "AMAZON.NoIntent") {
     if (Object.keys(state).length > 0) return response("Cancelei. Nenhum dado foi alterado.");
@@ -720,7 +726,11 @@ async function processIntent(context: SkillContext, envelope: AlexaEnvelope) {
   if (intentName === "AMAZON.YesIntent") {
     if (state.taskDraft && !state.pendingAction) {
       return response(
-        state.taskDraft.createdByProfileId ? "Diga o responsável pelo serviço ou sem responsável." : "Diga quem está criando a tarefa.",
+        !state.taskDraft.createdByProfileId
+          ? "Quem criou? Diga: criada por [perfil]."
+          : state.taskDraft.assignedProfileId === undefined
+            ? "Quem fará? Diga: responsável [perfil] ou sem responsável."
+            : "A tarefa está pronta para confirmar. Diga sim ou não.",
         state,
         true,
       );
@@ -738,7 +748,13 @@ async function processIntent(context: SkillContext, envelope: AlexaEnvelope) {
     if (state.maintenanceDraft) return response("Ainda falta o nome da manutenção.", state, true);
     if (state.maintenanceIncrementDraft) return response("Ainda falta dizer qual manutenção atualizar.", state, true);
     if (state.taskDraft) {
-      return response("A tarefa ainda está sendo cadastrada. Informe o perfil criador, o responsável ou sem responsável.", state, true);
+      return response(
+        !state.taskDraft.createdByProfileId
+          ? "Quem criou? Diga: criada por [perfil]."
+          : "Quem fará? Diga: responsável [perfil] ou sem responsável.",
+        state,
+        true,
+      );
     }
     if (!state.pendingAction) {
       return response("Não há alteração aguardando confirmação. Diga o que gostaria de fazer.", {}, true);
@@ -771,7 +787,13 @@ async function processIntent(context: SkillContext, envelope: AlexaEnvelope) {
     return response("Diga qual manutenção atualizar, ou diga cancelar.", state, true);
   }
   if (state.taskDraft && !["TaskCreatorIntent", "TaskAssigneeIntent", "NoTaskAssigneeIntent", "TaskDueDateIntent"].includes(intentName)) {
-    return response("Vamos terminar o cadastro da tarefa primeiro. Diga o perfil criador, o responsável ou sem responsável; ou diga cancelar.", state, true);
+    return response(
+      !state.taskDraft.createdByProfileId
+        ? "Quem criou? Diga: criada por [perfil]."
+        : "Quem fará? Diga: responsável [perfil] ou sem responsável.",
+      state,
+      true,
+    );
   }
   if (state.billDraft && !["BillTitleIntent", "BillDueDateIntent"].includes(intentName)) {
     return response(
@@ -1016,13 +1038,13 @@ async function processIntent(context: SkillContext, envelope: AlexaEnvelope) {
     return createPendingTask(context, { ...state.taskDraft, createdByProfileId: profile.id }, state);
   }
   if (intentName === "TaskAssigneeIntent") {
-    if (!state.taskDraft?.createdByProfileId) return response("Ainda preciso saber quem está criando a tarefa.", state, true);
+    if (!state.taskDraft) return response("Primeiro diga: criar tarefa [nome].", {}, true);
     const profile = findProfile(context.profiles, slot(request.intent, "profile"));
     if (!profile) throw new AlexaUserError(`Não encontrei esse perfil. Diga um destes nomes: ${context.profiles.map((item) => item.name).join(", ")}.`);
     return createPendingTask(context, { ...state.taskDraft, assignedProfileId: profile.id }, state);
   }
   if (intentName === "NoTaskAssigneeIntent") {
-    if (!state.taskDraft?.createdByProfileId) return response("Ainda preciso saber quem está criando a tarefa.", state, true);
+    if (!state.taskDraft) return response("Primeiro diga: criar tarefa [nome].", {}, true);
     return createPendingTask(context, { ...state.taskDraft, assignedProfileId: null }, state);
   }
   if (intentName === "CompleteTaskIntent" || intentName === "ReopenTaskIntent") {
@@ -1160,7 +1182,12 @@ export async function handleAlexaSkillRequest(supabase: SupabaseClient, envelope
   } catch (error) {
     if (error instanceof AlexaUserError) {
       const state = readSessionState(envelope.session?.attributes);
-      return response(error.message, state, Boolean(state.pendingAction || state.taskDraft || state.billDraft));
+      const hasActiveFlow = Boolean(
+        state.pendingAction || state.taskDraft || state.billDraft || state.inventoryDraft ||
+        state.inventoryAdjustmentDraft || state.transactionDraft || state.maintenanceDraft ||
+        state.maintenanceIncrementDraft,
+      );
+      return response(error.message, state, hasActiveFlow ? true : undefined);
     }
     console.error("Alexa skill request failed", error);
     return response("Não consegui concluir esse pedido. Confira a configuração do LarEmDia e tente novamente.");

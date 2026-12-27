@@ -416,7 +416,8 @@
           ],
           "samples": [
             "criada por {profile}",
-            "perfil criador {profile}"
+            "perfil criador {profile}",
+            "quem criou foi {profile}"
           ]
         },
         {
@@ -429,7 +430,8 @@
           ],
           "samples": [
             "responsável {profile}",
-            "atribuir para {profile}"
+            "atribuir para {profile}",
+            "quem vai fazer é {profile}"
           ]
         },
         {

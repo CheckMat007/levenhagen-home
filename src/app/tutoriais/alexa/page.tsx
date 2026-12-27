@@ -54,7 +54,7 @@ export default function AlexaTutorialPage() {
           <p><strong>As consultas respondem na hora.</strong> Toda alteração é repetida pela Alexa e só é gravada depois de você dizer “sim”. “Não” cancela sem salvar. O fluxo de criação de tarefa também pergunta quem cria e quem ficará responsável.</p>
         </section>
 
-        <p className="mt-6 text-sm leading-relaxed text-gray-600">Para os exemplos abaixo, diga “Alexa, abrir LarEmDia” e, quando a skill responder, fale o comando. Em pedidos que combinam valor e nome livre, a Alexa coleta primeiro o valor e depois pergunta pelo nome. As alterações pedem “sim” ou “não” antes de continuar.</p>
+        <p className="mt-6 text-sm leading-relaxed text-gray-600">Para os exemplos abaixo, diga “Alexa, abrir LarEmDia” e, quando a skill responder, fale o comando. Depois de uma resposta ou ação concluída, a sessão continua aberta para outro pedido; diga “parar” para encerrar. Em pedidos que combinam valor e nome livre, a Alexa coleta primeiro o valor e depois pergunta pelo nome. As alterações pedem “sim” ou “não” antes de continuar.</p>
 
         <div className="mt-3 grid gap-5 lg:grid-cols-2">
           <section className={cardClass}>
@@ -69,8 +69,8 @@ export default function AlexaTutorialPage() {
               ))}
             </div>
             <div className="mt-4 space-y-3">
-              <SpeechExample say="Alexa, abrir LarEmDia." hears="Posso ajudar com despensa, compras, financeiro, tarefas e manutenções. Por exemplo, pergunte: qual é o saldo do mês, ou diga: adicionar leite." />
-              <SpeechExample say="Adicionar leite." hears="Adicionar leite à lista de compras, marcando o estoque como baixo? Confirma? Diga sim para continuar ou não para cancelar." />
+              <SpeechExample say="Alexa, abrir LarEmDia." hears="LarEmDia. Como posso ajudar?" />
+              <SpeechExample say="Adicionar leite." hears="Adicionar leite à lista de compras, marcando o estoque como baixo? Sim ou não?" />
             </div>
             <p className="mt-3 text-xs leading-relaxed text-gray-500">Depois do “sim”, a Alexa confirma que adicionou. Se já existir um item com o mesmo nome, o estoque é marcado como zero; se não, ele é criado com mínimo de 1. Para apenas consultar, diga “ler a lista de compras”.</p>
           </section>
@@ -96,7 +96,7 @@ export default function AlexaTutorialPage() {
               <div><h2 className="text-lg font-bold">Ajuda e encerramento</h2><p className="text-xs text-gray-500">Comandos padrão da Alexa</p></div>
             </div>
             <div className="mt-4 space-y-3">
-              <SpeechExample say="Alexa, ajuda." hears="Você pode perguntar pelo saldo, contas, estoque, lista de compras, tarefas e manutenções. Também pode registrar receitas, despesas, tarefas e consumo. Toda alteração pede confirmação." />
+              <SpeechExample say="Alexa, ajuda." hears="Posso ajudar com saldo, despensa, contas, tarefas e manutenção." />
               <SpeechExample say="Cancelar." hears="Tudo bem. Cancelei a conversa." />
             </div>
             <p className="mt-3 text-sm leading-relaxed text-gray-600">“Parar” encerra a conversa. Para cancelar uma gravação durante a confirmação, diga “não”.</p>
@@ -154,12 +154,12 @@ export default function AlexaTutorialPage() {
             <div className="flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-purple-50 text-purple-700"><ListChecks size={20} /></div><h2 className="text-lg font-bold">Tarefas da casa</h2></div>
             <CommandList items={[
               ["quais tarefas estão pendentes", "Lê até cinco tarefas em aberto, prazos e responsáveis."],
-              ["criar tarefa limpar a varanda", "A Alexa pergunta quem criou, depois quem será responsável (ou “sem responsável”) e pede confirmação."],
+              ["criar tarefa limpar a varanda", "Informe “criada por Ana” e “responsável Gustavo” ou “sem responsável”; pode responder esses dados em qualquer ordem. Depois confirme."],
               ["criar tarefa regar as plantas", "Para incluir prazo, diga “prazo em amanhã” durante o cadastro, antes de responder quem criou a tarefa."],
               ["concluir a tarefa limpar a varanda", "Pede confirmação antes de concluir."],
               ["reabrir a tarefa limpar a varanda", "Pede confirmação antes de reabrir."],
             ]} />
-            <p className="mt-3 text-xs leading-relaxed text-gray-500">Ao ser perguntado, diga “criada por [perfil]” e depois “responsável [perfil]” ou “sem responsável”. Os nomes precisam corresponder aos perfis cadastrados.</p>
+            <p className="mt-3 text-xs leading-relaxed text-gray-500">Use os nomes dos perfis cadastrados. “Sem responsável” fica guardado mesmo se você ainda precisar informar quem criou a tarefa.</p>
           </section>
 
           <section className={cardClass}>
