@@ -41,13 +41,19 @@ export async function POST(request: Request) {
 
   const rawBody = await request.text();
   const headers: IncomingHttpHeaders = {
-    signature: request.headers.get("signature") ?? undefined,
+    "signature-256": request.headers.get("signature-256") ?? request.headers.get("signature") ?? undefined,
     signaturecertchainurl: request.headers.get("signaturecertchainurl") ?? undefined,
   };
   try {
     await new SkillRequestSignatureVerifier().verify(rawBody, headers);
+  } catch (error) {
+    console.error("Alexa request signature verification failed", error);
+    return NextResponse.json({ error: "Assinatura ou horário da requisição Alexa inválidos." }, { status: 401 });
+  }
+  try {
     await new TimestampVerifier().verify(rawBody);
-  } catch {
+  } catch (error) {
+    console.error("Alexa request timestamp verification failed", error);
     return NextResponse.json({ error: "Assinatura ou horário da requisição Alexa inválidos." }, { status: 401 });
   }
 
